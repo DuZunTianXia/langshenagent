@@ -23,12 +23,166 @@
   <a href="/download.html">Download</a>
   <a href="/changelog.html" aria-current="page">Changelog</a>
   <a href="https://github.com/DuZunTianXia/langshenagent"><svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>GitHub</a>
+  <button class="theme" type="button" data-theme-toggle aria-label="Appearance: system" data-tip="Appearance: system"></button>
   <a class="lang" href="/zh/changelog.html" hreflang="zh" lang="zh-CN">中文</a>
 </header>
 
 <main class="page changelog">
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of LangshenAgent.</p>
+
+  <section class="release" id="v2.0.10">
+    <h2 class="plain"><a href="#v2.0.10">2.0.10</a></h2>
+    <h3>Antigravity Multi-Account Management &amp; Dedicated Proxy (Desktop + Mobile)</h3>
+    <ul>
+    <li><strong>Standalone Antigravity Account Manager</strong>: Cockpit-Tools-style account cards with 2×2 quota progress &amp; reset countdowns, plan filters, notes &amp; tags, email privacy masking, and instant mid-conversation account switching.</li>
+    <li><strong>Cockpit Tools JSON Import / Export</strong>: Import accounts (including <code>refresh_token</code>) directly from Cockpit Tools JSON and use them immediately without re-authenticating.</li>
+    <li><strong>Per-Account Dedicated Proxy &amp; Latency Test</strong>: Configure per-account or default HTTP / SOCKS5 proxies with built-in connectivity and latency testing.</li>
+    <li><strong>Global Proxy / TUN Conflict Detection</strong>: Automatically detects macOS global proxy and TUN interfaces that could override dedicated proxies, with one-click direct vs. proxy exit IP verification.</li>
+    <li><strong>Mobile Companion Support</strong>: Manage Antigravity accounts, quotas, Cockpit JSON import/export, and dedicated proxies directly from the mobile app, plus a fix for a navigation crash during pairing.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.9">
+    <h2 class="plain"><a href="#v2.0.9">2.0.9</a></h2>
+    <p>This release draws the app's own header on Linux, lets Antigravity ask you questions and no longer takes its long commands for a hang, and folds a <code>&lt;details&gt;</code> written on one line.</p>
+    <p>New</p>
+    <ul>
+    <li>Linux: the top of the window is the app's own header, as on Windows; drag its empty part to move the window, and a double click maximizes or minimizes as the system is set.</li>
+    <li>Antigravity: its questions come to you as question cards, its subagents' too.</li>
+    <li>Antigravity: its checklist of steps shows as tasks, and a message sent mid-turn goes to it at once instead of waiting for the turn to end.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Antigravity: calls to BaoCode's own MCP tools (browser, sessions…) show what they returned instead of &quot;(no output)&quot;, and MCP tools it calls through <code>call_mcp_tool</code> are shown and approved as MCP tools, not as Bash commands.</li>
+    <li>A <code>&lt;details&gt;&lt;summary&gt;…&lt;/summary&gt;</code> written on one line folds, as does one written whole on one line, its <code>&lt;/details&gt;</code> too; a long reply is no longer cut inside one.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity: commands and MCP calls that run long are no longer taken for a hang and restarted; if it doesn't honor Stop within 15 seconds, its process is ended, so Stop still works.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.8">
+    <h2 class="plain"><a href="#v2.0.8">2.0.8</a></h2>
+    <p>This release greets new users with a demo conversation, lets you drag upstreams and their models into your own order, makes deleting undoable, and lifts the size cap on files to and from the phone.</p>
+    <p>New</p>
+    <ul>
+    <li>On first launch with no project yet, a ~/BaoCode project is set up and a demo conversation plays in it: web search, subagents, edits, tests and a picture made, none of it really run. Show the Demo Conversation in Ctrl+P plays it again.</li>
+    <li>Settings → Models: drag upstreams, and the models in each, into your own order; the model picker and every model menu follow it.</li>
+    <li>Deleting agents, removing a project from the list and deleting a workspace no longer ask first: they are hidden at once, with Undo at the bottom left for 5 seconds.</li>
+    <li>Files to and from the phone go in pieces, with no 8 MB cap.</li>
+    <li>The built-in core honors CLAUDE_AUTOCOMPACT_PCT_OVERRIDE to compact earlier.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>File edits show folded to one line by default, opening to the diff; Settings → Appearance switches back to the card.</li>
+    <li>The conversation is 1040 wide by default; 720 is still the narrowest.</li>
+    <li>More than three background tasks are no longer folded by default.</li>
+    <li>With no model set up, the model welcome no longer pops up by itself: the banner and button below the conversation open it.</li>
+    <li>Pictures made in past conversations still show with the image model turned off.</li>
+    <li>In a multi-folder workspace, the commit panel lists only the repository picked in the Git log.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity: session info updates no longer overwrite an existing title.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.7">
+    <h2 class="plain"><a href="#v2.0.7">2.0.7</a></h2>
+    <p>This release lets you copy, quote or ask by the way about text selected in the conversation, frees the chat grid from its 2×2, runs a stopped or failed last turn again in one click, and fixes several issues on Linux and Windows.</p>
+    <p>New</p>
+    <ul>
+    <li>Text selected in the conversation gets a bar over it: Copy, Quote (into the message being written, as a tag) and By the Way.</li>
+    <li>The chat grid is no longer a fixed 2×2: split panes along rows or columns, as many as the window has room for.</li>
+    <li>A stopped or failed last turn has a Run this turn again button; the model can be changed first, and as with an edit you're asked whether the files it changed go back.</li>
+    <li>The agent suggests two to four replies; hold ⌘ or Ctrl while clicking to pick several and send them together.</li>
+    <li>Images sent are kept as files and the agent is told where, so it can upload or attach the very one you sent.</li>
+    <li>The conversation's files page has Open in Terminal.</li>
+    <li>A model that failed its test: click Failed to copy the error, or use Copy Error in the row's menu.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>A skill run from a slash command (such as /code-review) shows its work as it goes instead of staying empty until done.</li>
+    <li>Messages queued behind a running turn go back into the composer when the app quits, kept for the next run.</li>
+    <li>A conversation with scheduled jobs or a loop waiting keeps its process when you switch away, so they come on time.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>The selection bar showing on only every other selection.</li>
+    <li>A message's editor opening off its message when Interface Size isn't 100%, or going out of view in a short window.</li>
+    <li>Windows: closing the window with no tray icon up minimizes it instead of leaving the app running out of reach; PowerShell Store execution aliases are recognized.</li>
+    <li>Windows: Ctrl+Y redoes in the markdown editor and the composer.</li>
+    <li>Linux: the package declares its GL libraries, fixing a crash at start on minimal desktops; a certificate bundle with stray bytes no longer drops every certificate; code fonts stay monospaced under CJK locales.</li>
+    <li>Suggested replies with inline code in them no longer all show as plain text.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.6">
+    <h2 class="plain"><a href="#v2.0.6">2.0.6</a></h2>
+    <p>The phone's chat is steadier, and SSH remote development had several long-standing bugs fixed.</p>
+    <p>Fixed</p>
+    <ul>
+    <li>Remote projects no longer list another program's sessions: a server left running since before an upgrade kept reading the old sessions folder; each build's daemon is now its own, and the old ones die out.</li>
+    <li>An MCP server switched off in Settings → Customize is really off: never connected, its tools never in the context (before, they were only refused when called, their schemas in every request). In LangshenAgent's own core the switch applies to a running session at once.</li>
+    <li>Moving the data folder no longer leaves data behind: the Claude sessions, bots, usage records and update files move with it now.</li>
+    <li>The phone's conversation holds its pin to the bottom as answers stream, pairing draws the scan frame's sweep, and the link dials link-local IPv6 where nothing else is found.</li>
+    </ul>
+    <p>Note: turning MCP servers off fully applies on the built-in core; with the official CLI their tools are still listed (as Claude Code itself does) and only their calls are refused.</p>
+  </section>
+
+  <section class="release" id="v2.0.5">
+    <h2 class="plain"><a href="#v2.0.5">2.0.5</a></h2>
+    <p>The phone app catches up with the desktop: it always says whether the computer is connected, editing a sent message is the same full sheet as on the desktop, and a subagent's card opens to its live conversation.</p>
+    <p>New</p>
+    <ul>
+    <li>Connection status everywhere on the phone: a banner while it connects or the computer is unreachable, the home title's dot green, grey or red, and sessions open again on their own once the link is back.</li>
+    <li>Editing a sent message on the phone is the desktop's sheet: the text, the file changes to roll back picked from the revert plan, and the model, mode and permission chips.</li>
+    <li>A subagent's card opens to its conversation live, as on the desktop: it updates as it works and can be stopped from the card while it runs.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>The phone no longer spins forever on a session list or a conversation when the computer is offline: it says so and offers to reconnect.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.4">
+    <h2 class="plain"><a href="#v2.0.4">2.0.4</a></h2>
+    <p>This release adds Antigravity account support, letting you sign in with a Google account for chat, web search and image generation, along with forking from any finished turn, a Built-in Core settings page, and much faster file search.</p>
+    <p>New</p>
+    <ul>
+    <li>Antigravity account provider: sign in with Google OAuth to view per-model quotas, rotate automatically across accounts when a pool runs out, and use native web search and image generation.</li>
+    <li>Fork from any finished turn: click the fork button in a turn's footer to open a new conversation branched from that point.</li>
+    <li>Built-in Core settings page: customize the system prompt by keeping the default, appending your own instructions, or replacing the default instructions.</li>
+    <li>Web search and web fetch steps show the source sites' favicons, and MCP steps now have their own icon.</li>
+    <li>Conversation minimap position: place the minimap on the left or right in Settings → Appearance → Minimap Position, aligned below the side panel's rail.</li>
+    <li>Forked skill runs (such as /code-review) appear as a subagent card with live progress instead of looking idle.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Switching to a model on another upstream mid-conversation takes effect directly without a confirmation dialog.</li>
+    <li>Turn footer costs are computed live from Usage Prices and the usage ledger, updating as soon as prices change; unpriced calls no longer show a misleading $0.00.</li>
+    <li>Pressing Esc alone no longer stops a running turn (use Ctrl+Esc, Cmd+Esc, Alt+Backspace, or the stop button instead).</li>
+    <li>File search runs in parallel across worker threads, dramatically speeding up large projects and matching VS Code's results.</li>
+    <li>Reduced sidebar sorting overhead and turned off accessibility semantics on macOS for smoother performance.</li>
+    </ul>
+    <p>Phone (phone app 0.2.4)</p>
+    <ul>
+    <li>Switching models across upstreams no longer pops up a confirmation dialog.</li>
+    <li>Antigravity providers show Google's logo, and quota pool names are spaced cleanly in Chinese.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Conversation text selection and copying: drag selection stays anchored while scrolling and ignores inner scrollbars, and copied text matches what is shown on screen.</li>
+    <li>Fixed IME composition and Enter submission in the model picker search field. Thanks to @DedSecer.</li>
+    <li>Fixed queued message drag alignment when the window is zoomed. Thanks to @clddup.</li>
+    <li>Fixed Rollback in a remote workspace accidentally touching the local Trash. Thanks to @Sxuan-Coder.</li>
+    <li>Windows: fixed apps launched by the installer failing to follow directory junctions, Fast IDE opening in a background window, and window resize border detection.</li>
+    <li>Fixed API keys failing to save when PowerShell is restricted or no system keychain is available, and specified the default keychain in macOS security commands.</li>
+    <li>Fixed remote hosts staying stuck on &quot;Connecting&quot; after being unreachable, Full Access still asking for confirmation in Plan mode, and started plans prompting again.</li>
+    </ul>
+  </section>
 
   <section class="release" id="v2.0.3">
     <h2 class="plain"><a href="#v2.0.3">2.0.3</a></h2>
@@ -37,7 +191,7 @@
     <ul>
     <li>Bots manage agents with the same tools as a conversation: a new conversation can be given a model or a worktree on a new branch; a message to a busy one is queued instead of refused; whole replies are read, a conversation waited for, and the files it changed checked.</li>
     <li>When a conversation is compacted early, the divider says why: the provider refused the request as too long, the model taking less than the context set. The divider is translated too.</li>
-    <li>Java: the modules of a multi-module project share one language server; when a project fails to import you get a notice with its log, instead of only "No references found". Thanks to @bestK.</li>
+    <li>Java: the modules of a multi-module project share one language server; when a project fails to import you get a notice with its log, instead of only &quot;No references found&quot;. Thanks to @bestK.</li>
     </ul>
     <p>Fixed</p>
     <ul>
@@ -825,6 +979,20 @@
     <ul>
     <li>Over a subagent's conversation, the way back reads &quot;← Conversation&quot;, the arrow and the word one button, lit on hover or keyboard focus.</li>
     <li>A running agent's loader in the sidebar is a little smaller, in keeping with the list's text.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v1.0.38">
+    <h2 class="plain"><a href="#v1.0.38">1.0.38</a></h2>
+    <p>The conversation holds its scroll as answers stream, and pairing looks the part.</p>
+    <p>New</p>
+    <ul>
+    <li>The pairing scan frame: corner marks and the scan line's sweep.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>The conversation holds its pin to the bottom while an answer streams in: rows relaid out used to lose it.</li>
+    <li>Networks with only link-local IPv6 (a direct link, say) can now be dialled; a name that will not resolve is no longer dialled into a timeout.</li>
     </ul>
   </section>
 
