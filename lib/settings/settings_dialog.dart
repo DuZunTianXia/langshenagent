@@ -29,6 +29,7 @@ enum SettingsSection {
   general,
   appearance,
   models,
+  antigravity,
   builtinCore,
   usage,
   network,
@@ -52,6 +53,7 @@ enum SettingsCategory {
     SettingsSection.general,
     SettingsSection.appearance,
     SettingsSection.models,
+    SettingsSection.antigravity,
     SettingsSection.builtinCore,
     SettingsSection.usage,
     SettingsSection.network,
@@ -246,6 +248,7 @@ class SettingsDialogState extends State<SettingsDialog> {
     SettingsSection.appearance => Codicons.symbolColor,
     SettingsSection.models =>
       ChannelSetup.channelBuild ? Codicons.person : Codicons.sparkle,
+    SettingsSection.antigravity => Codicons.rocket,
     SettingsSection.builtinCore => Codicons.chip,
     SettingsSection.usage => SvgIcons.usage,
     SettingsSection.network => Codicons.radioTower,
@@ -280,6 +283,7 @@ class SettingsDialogState extends State<SettingsDialog> {
         ChannelSetup.channelBuild
             ? l10n.channelAccountTitle
             : l10n.settingsSectionModels,
+      SettingsSection.antigravity => 'Antigravity',
       SettingsSection.builtinCore => l10n.settingsSectionBuiltinCore,
       SettingsSection.usage => l10n.settingsSectionUsage,
       SettingsSection.network => l10n.settingsSectionNetwork,
@@ -302,6 +306,8 @@ class SettingsDialogState extends State<SettingsDialog> {
   static String keywords(BuildContext context, SettingsSection section) =>
       switch (section) {
         SettingsSection.appearance => context.l10n.settingsAppearanceKeywords,
+        SettingsSection.antigravity =>
+          'antigravity agy acp google account proxy 多账号 切换 代理 导入',
         SettingsSection.builtinCore => context.l10n.settingsBuiltinCoreKeywords,
         SettingsSection.usage => context.l10n.ustatKeywords,
         SettingsSection.network => context.l10n.settingsNetworkKeywords,

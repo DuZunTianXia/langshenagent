@@ -27,6 +27,7 @@ class _PairPageState extends State<PairPage> {
   PhoneLink? _link;
   String? _error;
   bool _handled = false;
+  bool _navigated = false;
 
   // The frame's outer size, its corner marks' reach, the scan line's travel.
   static const double _frameExtent = 286;
@@ -37,7 +38,7 @@ class _PairPageState extends State<PairPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) AppScope.of(context).refreshDiscovery();
+      if (mounted) AppScope.read(context).refreshDiscovery();
     });
   }
 
@@ -54,7 +55,9 @@ class _PairPageState extends State<PairPage> {
       appBar: AppBar(
         title: Text(link == null ? '配对电脑' : '正在配对'),
       ),
-      body: link == null ? _scan() : _pairing(link),
+      body: link == null
+          ? KeyedSubtree(key: const ValueKey('scan'), child: _scan())
+          : KeyedSubtree(key: const ValueKey('pairing'), child: _pairing(link)),
     );
   }
 
@@ -365,18 +368,24 @@ class _PairPageState extends State<PairPage> {
   }
 
   Future<void> _nearby(LinkAdvert advert) async {
+    if (_handled) return;
+    _handled = true;
     await _begin(advert: advert);
   }
 
   Future<void> _begin({PairingOffer? offer, LinkAdvert? advert}) async {
-    final state = AppScope.of(context);
+    final state = AppScope.read(context);
     try {
       final link = await state.pair(offer: offer, advert: advert);
       if (!mounted) return;
       // The scanner stops before the tree swaps: stopping it as the
       // MobileScanner unmounts races its teardown, and the debug build
       // throws in the framework.
-      await _controller.stop();
+      try {
+        await _controller.stop();
+      } on Object {
+        // Ignore scanner stop errors if camera was never started.
+      }
       if (!mounted) return;
       setState(() {
         _link = link;
@@ -402,18 +411,20 @@ class _PairPageState extends State<PairPage> {
       builder: (context, _) {
         final pairing = link.pairing;
         if (pairing == null) {
-          // Connected (or failed): leave when online.
-          if (link.phase == PhonePhase.online) {
+          // Connected (or failed): leave when online, once only.
+          if (link.phase == PhonePhase.online && !_navigated) {
+            _navigated = true;
+            final state = AppScope.read(context);
+            final navigator = Navigator.of(context);
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                AppScope.of(context).selectComputer(link.computer.id);
-                // Land on a fresh HomePage whatever route stack brought
-                // us here — plain pop() could empty the stack.
-                Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const HomePage()),
-                  (route) => false,
-                );
-              }
+              if (!mounted) return;
+              state.selectComputer(link.computer.id);
+              // Land on a fresh HomePage whatever route stack brought
+              // us here — plain pop() could empty the stack.
+              navigator.pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const HomePage()),
+                (route) => false,
+              );
             });
           }
           final error = link.error;
@@ -436,7 +447,13 @@ class _PairPageState extends State<PairPage> {
                     FilledButton(
                       onPressed: () async {
                         await link.forget();
-                        if (mounted) setState(() => _link = null);
+                        if (mounted) {
+                          setState(() {
+                            _link = null;
+                            _handled = false;
+                            _navigated = false;
+                          });
+                        }
                         _controller.start();
                       },
                       child: const Text('返回'),
@@ -455,7 +472,13 @@ class _PairPageState extends State<PairPage> {
           onConfirm: link.confirm,
           onCancel: () async {
             await link.cancelPairing();
-            if (mounted) setState(() => _link = null);
+            if (mounted) {
+              setState(() {
+                _link = null;
+                _handled = false;
+                _navigated = false;
+              });
+            }
             _controller.start();
           },
         );

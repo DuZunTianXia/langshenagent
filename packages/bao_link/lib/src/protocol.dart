@@ -202,6 +202,11 @@ abstract final class LinkMethods {
   /// (`{"days", "total", "daily", "models", "projects"}`).
   static const usage = 'usage';
 
+  /// `{"action", ...}`: Antigravity (ACP) multi-account management,
+  /// Cockpit Tools JSON import/export, quota refresh, per-account proxy,
+  /// and global-proxy/TUN conflict detection.
+  static const agy = 'agy';
+
   /// `{"project"}`: the new agent the project's next conversation starts,
   /// as the desktop's New Chat has it ready: `{"session"}`. Not listed
   /// until a message is sent to it; [open]ed, it tells the models, modes

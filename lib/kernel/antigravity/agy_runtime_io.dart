@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show VoidCallback;
+
 import 'package:bao_remote/acp.dart'
     show AcpProcessTransport, AgyRelease, ManagedAgy;
 import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:bao_remote/server.dart' show parseAgyOAuthUrl;
 import 'package:path/path.dart' as p;
 
+import '../../models/antigravity/antigravity_api.dart';
 import '../../network/network_proxy_io.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart';
@@ -35,8 +39,469 @@ class LocalAgyRuntime implements AgyRuntime {
 
   ManagedAgy get _managed => ManagedAgy(root);
 
-  /// agy's `--gemini-dir`: what it keeps, apart from the terminal's.
-  String get home => _managed.home;
+  AgyAccountStore? _accountStore;
+  AgyAccountStore get _accounts => _accountStore ??= AgyAccountStore(root);
+
+  /// agy's `--gemini-dir`: isolated per active account slot so switching
+  /// accounts swaps credentials cleanly without restarting the app.
+  String get home => _accounts.activeHome;
+
+  @override
+  List<AgyAccountSlot> get accounts => _accounts.accounts;
+
+  @override
+  String? get activeAccountId => _accounts.activeId;
+
+  @override
+  AgyAccountSlot addAccountSlot({required String label, String? email}) {
+    // Only migrate legacy `<root>/home` once before index.json exists; never
+    // resurrect it after the user explicitly deleted accounts.
+    if (!_accounts.hasIndex &&
+        _accounts.accounts.isEmpty &&
+        Directory(_managed.home).existsSync()) {
+      _accounts.ensureDefaultSlot();
+    }
+    final slot = _accounts.createSlot(
+      label: label,
+      email: email,
+      activate: true,
+    );
+    dropSpare();
+    return slot;
+  }
+
+  @override
+  bool switchAccount(String id) {
+    final ok = _accounts.select(id);
+    if (ok) {
+      _accounts.ensureAgyTokenFile(id);
+      // Recycle both spare and live idle `agy` processes so the very next
+      // message in an existing conversation respawns under the new account
+      // and hands off context seamlessly.
+      unawaited(stopAll());
+    }
+    return ok;
+  }
+
+  @override
+  Future<({bool ok, String message, int? latencyMs})> testProxy(
+    String rawProxy,
+  ) async {
+    final trimmed = rawProxy.trim();
+    if (trimmed.isEmpty) {
+      return (ok: false, message: '请先输入代理地址', latencyMs: null);
+    }
+    final normalized = normalizeProxy(trimmed);
+    if (normalized == null) {
+      return (
+        ok: false,
+        message: '代理格式无效，请填写如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890',
+        latencyMs: null,
+      );
+    }
+    final uri = Uri.parse(normalized);
+    final watch = Stopwatch()..start();
+    if (uri.scheme == 'http' || uri.scheme == 'https') {
+      final client = _httpClientForProxy(normalized)
+        ..connectionTimeout = const Duration(seconds: 8);
+      try {
+        final req = await client
+            .headUrl(Uri.parse('https://oauth2.googleapis.com/token'))
+            .timeout(const Duration(seconds: 8));
+        final res = await req.close().timeout(const Duration(seconds: 8));
+        await res.drain<void>();
+        watch.stop();
+        final ms = watch.elapsedMilliseconds;
+        return (
+          ok: true,
+          message: '代理连通 Google OAuth（HTTP ${res.statusCode} · ${ms}ms）',
+          latencyMs: ms,
+        );
+      } on TimeoutException {
+        return (ok: false, message: '连接超时（8s），请检查代理地址与节点', latencyMs: null);
+      } on Object catch (error) {
+        return (ok: false, message: '代理连接失败：$error', latencyMs: null);
+      } finally {
+        client.close(force: true);
+      }
+    }
+    // SOCKS proxy: test TCP reachability of the proxy port and advise HTTP for full coverage.
+    final port = uri.hasPort ? uri.port : 1080;
+    try {
+      final socket = await Socket.connect(
+        uri.host,
+        port,
+        timeout: const Duration(seconds: 5),
+      );
+      watch.stop();
+      socket.destroy();
+      final ms = watch.elapsedMilliseconds;
+      return (
+        ok: true,
+        message:
+            'SOCKS 代理端口连通（${ms}ms）；建议改用 http:// 混合端口以同时覆盖配额刷新',
+        latencyMs: ms,
+      );
+    } on Object catch (error) {
+      return (ok: false, message: 'SOCKS 代理端口不可达：$error', latencyMs: null);
+    }
+  }
+
+  @override
+  Future<AgyProxyCheck> checkProxyConflict({
+    String? dedicatedProxy,
+    bool probeExitIp = false,
+  }) async {
+    final dedicated = normalizeProxy(dedicatedProxy) ?? _proxy;
+    // 1. Detect TUN / Fake-IP virtual interfaces (e.g. Clash / Surge / sing-box
+    // TUN mode assigns 198.18.0.0/15 or utun/tun interfaces that intercept all
+    // outbound traffic at the OS routing layer).
+    var tunDetected = false;
+    try {
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
+      for (final iface in interfaces) {
+        final name = iface.name.toLowerCase();
+        for (final addr in iface.addresses) {
+          final ip = addr.address;
+          // 198.18.0.0/15 is the benchmark range used by Clash/Surge/mihomo TUN.
+          if (ip.startsWith('198.18.') || ip.startsWith('198.19.')) {
+            tunDetected = true;
+            break;
+          }
+          // Non-link-local IPv4 on a tun/utun/wintun/clash/sing-box interface.
+          if ((name.startsWith('utun') ||
+                  name.startsWith('tun') ||
+                  name.contains('clash') ||
+                  name.contains('mihomo') ||
+                  name.contains('sing') ||
+                  name.contains('wintun')) &&
+              !ip.startsWith('169.254.')) {
+            tunDetected = true;
+            break;
+          }
+        }
+        if (tunDetected) break;
+      }
+    } on Object {
+      // Best-effort interface inspection.
+    }
+
+    // 2. Check app / system global proxy setting.
+    String? globalProxy;
+    try {
+      final route = await NetworkProxy.instance.resolve();
+      if (!route.direct) {
+        globalProxy = (route.https ?? route.http)?.url;
+      }
+    } on Object {
+      // Ignore proxy resolution errors.
+    }
+
+    String? directIp;
+    String? proxyIp;
+    if (probeExitIp) {
+      final results = await Future.wait([
+        _fetchExitIp(null),
+        if (dedicated != null) _fetchExitIp(dedicated) else Future.value(null),
+      ]);
+      directIp = results[0];
+      proxyIp = results[1];
+    }
+
+    // Evaluate conflict severity.
+    if (dedicated != null) {
+      if (probeExitIp &&
+          directIp != null &&
+          proxyIp != null &&
+          directIp == proxyIp) {
+        return AgyProxyCheck(
+          hasConflict: true,
+          tunDetected: tunDetected,
+          globalProxy: globalProxy,
+          directIp: directIp,
+          proxyIp: proxyIp,
+          summary:
+              '检测到全局代理接管风险：直连出口 IP 与独立代理出口 IP 相同（$proxyIp）。请关闭 Clash/VPN 全局或 TUN 模式，否则独立代理无法生效！',
+        );
+      }
+      if (tunDetected) {
+        final ipHint = proxyIp != null ? '（当前独立代理出口 IP：$proxyIp）' : '';
+        return AgyProxyCheck(
+          hasConflict: true,
+          tunDetected: true,
+          globalProxy: globalProxy,
+          directIp: directIp,
+          proxyIp: proxyIp,
+          summary:
+              '检测到本机开启了 TUN / 虚拟网卡全局代理，所有流量可能被强制接管导致账号独立代理失效$ipHint。建议关闭全局/TUN 模式或点「测出口 IP」核对。',
+        );
+      }
+      if (probeExitIp && proxyIp != null) {
+        final cmp = directIp != null ? '（本机出口 $directIp ≠ 代理出口 $proxyIp）' : '（代理出口 $proxyIp）';
+        return AgyProxyCheck(
+          hasConflict: false,
+          tunDetected: false,
+          globalProxy: globalProxy,
+          directIp: directIp,
+          proxyIp: proxyIp,
+          summary: '独立代理隔离正常$cmp，未被全局代理接管。',
+        );
+      }
+      return AgyProxyCheck(
+        hasConflict: false,
+        tunDetected: false,
+        globalProxy: globalProxy,
+        summary: globalProxy != null
+            ? '检测到系统代理（$globalProxy），Antigravity 将优先使用独立代理（$dedicated）覆盖它。'
+            : '未检测到全局 TUN 冲突，当前将使用独立代理（$dedicated）。',
+      );
+    }
+
+    // No dedicated proxy configured on active account or Antigravity global.
+    if (tunDetected) {
+      return AgyProxyCheck(
+        hasConflict: false,
+        tunDetected: true,
+        globalProxy: globalProxy,
+        summary: '当前未设置账号独立代理，流量将走本机 TUN / 全局代理。如需多账号分 IP 隔离，请关闭全局 TUN 并为每个账号设置独立代理。',
+      );
+    }
+    return AgyProxyCheck(
+      hasConflict: false,
+      tunDetected: false,
+      globalProxy: globalProxy,
+      summary: globalProxy != null
+          ? '当前未设置独立代理，将跟随系统/全局代理（$globalProxy）。'
+          : '未检测到全局代理或 TUN 模式。',
+    );
+  }
+
+  Future<String?> _fetchExitIp(String? proxy) async {
+    final client = _httpClientForProxy(proxy)
+      ..connectionTimeout = const Duration(seconds: 6);
+    if (proxy == null) {
+      // Bypass system/app HTTP proxy to observe raw OS/TUN route exit IP.
+      client.findProxy = (_) => 'DIRECT';
+    }
+    try {
+      final req = await client
+          .getUrl(Uri.parse('https://api.ipify.org'))
+          .timeout(const Duration(seconds: 6));
+      final res = await req.close().timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        return null;
+      }
+      final body = (await res.transform(utf8.decoder).join()).trim();
+      return body.isEmpty || body.length > 64 ? null : body;
+    } on Object {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  @override
+  void removeAccount(String id) {
+    _accounts.remove(id);
+    dropSpare();
+  }
+
+  @override
+  void updateAccount(
+    String id,
+    AgyAccountSlot Function(AgyAccountSlot current) transform,
+  ) {
+    _accounts.updateSlot(id, transform);
+    if (id == _accounts.activeId) dropSpare();
+  }
+
+  @override
+  Future<AgyAccountSlot?> refreshAccountQuota(String id) async {
+    final slot = _accounts.byId(id);
+    if (slot == null) return null;
+    final refreshToken = slot.refreshToken?.trim();
+    if (refreshToken == null || refreshToken.isEmpty) {
+      throw const AgyUnavailable(
+        '该账号未保存 refresh_token（请通过导入 JSON 获取实时配额）',
+      );
+    }
+    final proxy =
+        normalizeProxy(slot.proxy) ?? normalizeProxy(AgyRuntime.proxyOverride?.call());
+    final client = _httpClientForProxy(proxy);
+    try {
+      const endpoints = AntigravityEndpoints();
+      // 1. Refresh OAuth access token.
+      final tokenReq = await client.postUrl(Uri.parse(endpoints.token));
+      tokenReq.headers.contentType = ContentType(
+        'application',
+        'x-www-form-urlencoded',
+        charset: 'utf-8',
+      );
+      tokenReq.write(
+        Uri(queryParameters: antigravityRefreshForm(refreshToken)).query,
+      );
+      final tokenRes = await tokenReq.close().timeout(_wait);
+      final tokenBody = await tokenRes.transform(utf8.decoder).join();
+      if (tokenRes.statusCode != 200) {
+        throw AgyUnavailable(
+          '刷新令牌失败（HTTP ${tokenRes.statusCode}）',
+          detail: tokenBody,
+        );
+      }
+      final tokenJson = jsonDecode(tokenBody) as Map<String, Object?>;
+      final accessToken = tokenJson['access_token'] as String?;
+      final expiresIn = (tokenJson['expires_in'] as num?)?.toInt() ?? 3600;
+      final expiry = DateTime.now().toUtc().add(Duration(seconds: expiresIn));
+      if (accessToken == null || accessToken.isEmpty) {
+        throw const AgyUnavailable('未返回有效的 access_token');
+      }
+
+      // 2. Fetch plan tier + project via loadCodeAssist.
+      Future<Map<String, Object?>?> postCodeAssist(
+        String method,
+        Map<String, Object?> body,
+      ) async {
+        final req = await client.postUrl(endpoints.method(method));
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
+        req.headers.set(
+          HttpHeaders.userAgentHeader,
+          antigravityUserAgent(antigravityFallbackVersion),
+        );
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+        final res = await req.close().timeout(_wait);
+        final text = await res.transform(utf8.decoder).join();
+        if (res.statusCode != 200) return null;
+        final decoded = jsonDecode(text);
+        return decoded is Map ? decoded.cast<String, Object?>() : null;
+      }
+
+      final loadJson = await postCodeAssist('loadCodeAssist', {
+        'metadata': {'ideType': 'ANTIGRAVITY'},
+      });
+      final load = loadJson != null ? AntigravityLoad.fromJson(loadJson) : null;
+      final projectId = load?.project ?? slot.projectId;
+      final plan = _shortPlan(load?.plan ?? load?.paidTier ?? load?.tier);
+
+      // 3. Fetch available models + quotaInfo.
+      final modelsJson = await postCodeAssist('fetchAvailableModels', {
+        if (projectId != null && projectId.isNotEmpty) 'project': projectId,
+      });
+      final parsedModels = modelsJson != null
+          ? parseAntigravityModels(modelsJson)
+          : const <AntigravityModel>[];
+      final tiles = _summarizeQuotaTiles(parsedModels);
+
+      _accounts.updateSlot(
+        id,
+        (current) => current.copyWith(
+          accessToken: accessToken,
+          projectId: projectId ?? current.projectId,
+          plan: plan != null ? () => plan : null,
+          quotas: tiles,
+          quotaUpdatedAt: DateTime.now(),
+        ),
+      );
+      _accounts.writeAgyTokenFile(
+        id,
+        refreshToken: refreshToken,
+        accessToken: accessToken,
+        expiry: expiry,
+      );
+      if (id == _accounts.activeId) dropSpare();
+      return _accounts.byId(id);
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static String? _shortPlan(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty) return null;
+    final lower = value.toLowerCase();
+    if (lower.contains('ultra')) return 'ULTRA';
+    if (lower.contains('pro')) return 'PRO';
+    if (lower.contains('free')) return 'FREE';
+    return value.toUpperCase();
+  }
+
+  static List<AgyQuotaTile> _summarizeQuotaTiles(List<AntigravityModel> models) {
+    final buckets = <String, ({int minPct, DateTime? earliestReset})>{};
+    for (final m in models) {
+      if (m.remaining == null) continue;
+      final pct = (m.remaining!.clamp(0.0, 1.0) * 100).round();
+      final lower = m.id.toLowerCase();
+      final String group;
+      if (lower.contains('claude')) {
+        group = lower.contains('opus') || lower.contains('thinking')
+            ? 'Claude · Pro'
+            : 'Claude';
+      } else if (lower.contains('gemini')) {
+        if (lower.contains('flash')) {
+          group = 'Gemini · Flash';
+        } else {
+          group = 'Gemini · Pro';
+        }
+      } else {
+        group = m.label ?? m.id;
+      }
+      final prev = buckets[group];
+      if (prev == null) {
+        buckets[group] = (minPct: pct, earliestReset: m.resetsAt);
+      } else {
+        final minPct = pct < prev.minPct ? pct : prev.minPct;
+        DateTime? reset = prev.earliestReset;
+        if (m.resetsAt != null &&
+            (reset == null || m.resetsAt!.isBefore(reset))) {
+          reset = m.resetsAt;
+        }
+        buckets[group] = (minPct: minPct, earliestReset: reset);
+      }
+    }
+    return [
+      for (final entry in buckets.entries.take(4))
+        AgyQuotaTile(
+          label: entry.key,
+          percentage: entry.value.minPct,
+          resetsAt: entry.value.earliestReset,
+        ),
+    ];
+  }
+
+  HttpClient _httpClientForProxy(String? proxy) {
+    final client = HttpClient();
+    if (proxy != null) {
+      final uri = Uri.tryParse(proxy);
+      if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+        final port = uri.hasPort
+            ? uri.port
+            : (uri.scheme == 'https' ? 443 : 80);
+        final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+        final auth = uri.userInfo.isNotEmpty ? '${uri.userInfo}@' : '';
+        client.findProxy = (_) => 'PROXY $auth$host:$port';
+      }
+    }
+    return client;
+  }
+
+  @override
+  int importAccountsJson(String raw) {
+    if (!_accounts.hasIndex &&
+        _accounts.accounts.isEmpty &&
+        Directory(_managed.home).existsSync()) {
+      _accounts.ensureDefaultSlot();
+    }
+    final count = _accounts.importJson(raw);
+    dropSpare();
+    return count;
+  }
+
+  @override
+  String exportAccountsJson({Set<String>? ids}) =>
+      _accounts.exportJson(ids: ids);
 
   /// The processes running, kept track of across runs (see
   /// [ChildProcessRegistry]).
@@ -54,13 +519,66 @@ class LocalAgyRuntime implements AgyRuntime {
 
   Future<String> _executable() => _managed.executable();
 
-  Future<Map<String, String>> _runEnvironment() async => {
-    ...await _environment(),
-    ...await NetworkProxy.instance.environment(),
-    // BaoCode updates it (see [install]): agy's own updater would swap the
-    // build under the sessions running on it.
-    'AGY_CLI_DISABLE_AUTO_UPDATE': '1',
-  };
+  /// Normalizes a dedicated Antigravity proxy string (`host:port`,
+  /// `http://...`, `https://...`, `socks5://...`, `socks5h://...`).
+  static String? normalizeProxy(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) return null;
+    final withScheme = trimmed.contains('://') ? trimmed : 'http://$trimmed';
+    final uri = Uri.tryParse(withScheme);
+    if (uri == null || uri.host.isEmpty) return null;
+    if (uri.scheme != 'http' &&
+        uri.scheme != 'https' &&
+        uri.scheme != 'socks5' &&
+        uri.scheme != 'socks5h' &&
+        uri.scheme != 'socks4') {
+      return null;
+    }
+    return withScheme;
+  }
+
+  String? get _proxy =>
+      normalizeProxy(_accounts.activeAccount?.proxy) ??
+      normalizeProxy(AgyRuntime.proxyOverride?.call());
+
+  AgyRelease _release() {
+    final proxy = _proxy;
+    if (proxy == null) return AgyRelease();
+    final uri = Uri.tryParse(proxy);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return AgyRelease();
+    }
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    final auth = uri.userInfo.isNotEmpty ? '${uri.userInfo}@' : '';
+    final directive = 'PROXY $auth$host:$port';
+    return AgyRelease(
+      clientFactory: () => HttpClient()..findProxy = (_) => directive,
+    );
+  }
+
+  Future<Map<String, String>> _runEnvironment() async {
+    final env = <String, String>{
+      ...await _environment(),
+      ...await NetworkProxy.instance.environment(),
+      // LangshenAgent updates it (see [install]): agy's own updater would swap
+      // the build under the sessions running on it.
+      'AGY_CLI_DISABLE_AUTO_UPDATE': '1',
+      // Store OAuth credentials inside `--gemini-dir` so multiple account
+      // slots stay isolated and switchable.
+      'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '1',
+    };
+    final proxy = _proxy;
+    if (proxy != null) {
+      env['HTTP_PROXY'] = proxy;
+      env['HTTPS_PROXY'] = proxy;
+      env['ALL_PROXY'] = proxy;
+      env['http_proxy'] = proxy;
+      env['https_proxy'] = proxy;
+      env['all_proxy'] = proxy;
+    }
+    return env;
+  }
 
   /// `agy acp` as each conversation runs it: its conversations in [home].
   List<String> get _acpArguments => [
@@ -87,6 +605,7 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<AgyProcessTransport> _launch(String cwd) async {
     await registry.reaped;
     final executable = await _executable();
+    _accounts.ensureAgyTokenFile(_accounts.activeId);
     await Directory(home).create(recursive: true);
     try {
       final process = await Process.start(
@@ -138,6 +657,9 @@ class LocalAgyRuntime implements AgyRuntime {
   static void dropSpare() => _takeSpare()?.close();
 
   @override
+  void resetSpare() => dropSpare();
+
+  @override
   void warm() => unawaited(_warm());
 
   Future<void> _warm() async {
@@ -181,11 +703,11 @@ class LocalAgyRuntime implements AgyRuntime {
 
   @override
   Future<String> latestVersion() async =>
-      (await AgyRelease().latest(AgyRelease.currentTarget())).version;
+      (await _release().latest(AgyRelease.currentTarget())).version;
 
   @override
   Future<void> install({void Function(double progress)? onProgress}) async {
-    final release = AgyRelease();
+    final release = _release();
     final build = await release.latest(AgyRelease.currentTarget());
     final managed = _managed;
     final target = File(managed.executableOf(build.version));
@@ -210,12 +732,38 @@ class LocalAgyRuntime implements AgyRuntime {
   @override
   Future<List<AgyModel>> models() async {
     final executable = await _executable();
+    _accounts.ensureAgyTokenFile(_accounts.activeId);
+    final env = await _runEnvironment();
+    // `antigravity models` does not accept `--gemini-dir`; give it an isolated
+    // shim HOME whose `.gemini/antigravity-cli/antigravity-oauth-token` mirrors
+    // the active account slot so it never touches the user's global ~/.gemini.
+    final shimHome = Directory(p.join(home, '.models-home'));
+    final shimToken = File(
+      p.join(shimHome.path, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+    );
+    final slotToken = File(_accounts.agyTokenFileFor(_accounts.activeId));
+    shimToken.parent.createSync(recursive: true);
+    if (slotToken.existsSync()) {
+      slotToken.copySync(shimToken.path);
+      if (!Platform.isWindows) {
+        try {
+          Process.runSync('chmod', ['600', shimToken.path]);
+        } on Object {
+          // Best-effort.
+        }
+      }
+    } else if (shimToken.existsSync()) {
+      shimToken.deleteSync();
+    }
+    env['HOME'] = shimHome.path;
+    if (Platform.isWindows) env['USERPROFILE'] = shimHome.path;
+
     final ProcessResult result;
     try {
       result = await Process.run(
         executable,
         const ['models'],
-        environment: await _runEnvironment(),
+        environment: env,
         includeParentEnvironment: Platform.isWindows,
         stdoutEncoding: const Utf8Codec(allowMalformed: true),
         stderrEncoding: const Utf8Codec(allowMalformed: true),
@@ -269,6 +817,10 @@ class LocalAgyRuntime implements AgyRuntime {
       await connection
           .request('authenticate', {'methodId': 'oauth-personal'})
           .timeout(const Duration(minutes: 10));
+      if (_accounts.activeId == null) {
+        _accounts.ensureDefaultSlot();
+      }
+      _accounts.syncFromAgyTokenFile(_accounts.activeId);
     } on TimeoutException {
       throw const AgyUnavailable('Signing in to Antigravity timed out');
     } on AcpError catch (error) {
@@ -278,6 +830,48 @@ class LocalAgyRuntime implements AgyRuntime {
       );
     }
   });
+
+  @override
+  Future<AgyManualSignIn> startManualSignIn() async {
+    dropSpare();
+    final executable = await _executable();
+    await Directory(home).create(recursive: true);
+    final env = <String, String>{
+      ...await _runEnvironment(),
+      // Prefer printing the OAuth URL without forcibly opening a browser.
+      'NO_BROWSER': '1',
+    };
+    final Process process;
+    try {
+      process = await Process.start(
+        executable,
+        [
+          'acp',
+          '--login',
+          '--disable-telemetry',
+          '--gemini-dir',
+          home,
+        ],
+        workingDirectory: home,
+        environment: env,
+        includeParentEnvironment: Platform.isWindows,
+      );
+    } on ProcessException catch (error) {
+      throw AgyUnavailable(
+        'Antigravity could not start',
+        detail: '$executable\n${error.message}',
+      );
+    }
+    return _LocalManualSignIn(
+      process,
+      onSucceeded: () {
+        if (_accounts.activeId == null) {
+          _accounts.ensureDefaultSlot();
+        }
+        _accounts.syncFromAgyTokenFile(_accounts.activeId);
+      },
+    );
+  }
 
   @override
   Future<void> signOut() => _session((connection) async {
@@ -320,5 +914,102 @@ class AgyProcessTransport extends AcpProcessTransport {
       ) {
     LocalAgyRuntime._live.add(process);
     unawaited(LocalAgyRuntime.registry.add(process.pid));
+  }
+}
+
+class _LocalManualSignIn implements AgyManualSignIn {
+  _LocalManualSignIn(this._process, {this.onSucceeded}) {
+    unawaited(_process.stdin.done.then<void>((_) {}, onError: (Object _) {}));
+    final recentLines = <String>[];
+    void handleLine(String line) {
+      if (_cancelled) return;
+      recentLines.add(line);
+      if (recentLines.length > 30) recentLines.removeAt(0);
+      final info = parseAgyOAuthUrl(line);
+      if (info != null && !_urls.isClosed) {
+        _urls.add(info.url);
+      }
+    }
+
+    final outDone = _process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(handleLine, onError: (Object _) {})
+        .asFuture<void>()
+        .catchError((Object _) {});
+    final errDone = _process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(handleLine, onError: (Object _) {})
+        .asFuture<void>()
+        .catchError((Object _) {});
+
+    unawaited(
+      _process.exitCode.then((code) async {
+        await Future.wait([outDone, errDone]).timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => const [],
+        );
+        if (!_urls.isClosed) await _urls.close();
+        if (_done.isCompleted) return;
+        if (_cancelled) {
+          _done.complete();
+        } else if (code == 0) {
+          LocalAgyRuntime.dropSpare();
+          onSucceeded?.call();
+          _done.complete();
+        } else {
+          final detail = recentLines.join('\n').trim();
+          _done.completeError(
+            AgyUnavailable(
+              'Signing in to Antigravity did not finish',
+              detail: detail.isEmpty ? 'Exit code $code' : detail,
+            ),
+          );
+        }
+      }),
+    );
+  }
+
+  final Process _process;
+  final VoidCallback? onSucceeded;
+  final _urls = StreamController<String>.broadcast();
+  final _done = Completer<void>();
+  bool _cancelled = false;
+
+  @override
+  Stream<String> get urls => _urls.stream;
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  Future<void> submitCode(String input) async {
+    var value = input.trim();
+    if (value.isEmpty) return;
+    // Allow pasting either the raw authorization code or the full callback URL.
+    final uri = Uri.tryParse(value);
+    final extracted = uri?.queryParameters['code'];
+    if (extracted != null && extracted.isNotEmpty) {
+      value = extracted.trim();
+    }
+    try {
+      _process.stdin.write('$value\n');
+      await _process.stdin.flush();
+    } on Object catch (error) {
+      throw AgyUnavailable(
+        'Could not send authorization code to Antigravity',
+        detail: '$error',
+      );
+    }
+  }
+
+  @override
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _process.kill();
+    if (!_urls.isClosed) unawaited(_urls.close());
+    if (!_done.isCompleted) _done.complete();
   }
 }

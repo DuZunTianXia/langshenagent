@@ -29,6 +29,7 @@ import '../workspace/workspace.dart';
 import 'app_locale.dart';
 import 'pages/about_page.dart';
 import 'pages/accounts_page.dart';
+import 'pages/antigravity_page.dart';
 import 'pages/appearance_page.dart';
 import 'pages/browser_page.dart';
 import 'pages/builtin_core_page.dart';
@@ -185,6 +186,8 @@ class AppSettings {
           providers: ModelProviders.current,
           workspace: workspace,
         );
+      case SettingsSection.antigravity:
+        return AntigravitySettingsPage(providers: ModelProviders.current);
       case SettingsSection.builtinCore:
         return BuiltinCoreSettingsPage(settings: files?.settings);
       case SettingsSection.usage:

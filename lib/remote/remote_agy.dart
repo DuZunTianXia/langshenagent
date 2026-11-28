@@ -288,6 +288,59 @@ class RemoteAgyRuntime implements AgyRuntime {
   void warm() {}
 
   @override
+  void resetSpare() {}
+
+  @override
+  List<AgyAccountSlot> get accounts => const [];
+
+  @override
+  String? get activeAccountId => null;
+
+  @override
+  AgyAccountSlot addAccountSlot({required String label, String? email}) =>
+      throw const AgyUnavailable('Multi-account slots are local only');
+
+  @override
+  bool switchAccount(String id) => false;
+
+  @override
+  void removeAccount(String id) {}
+
+  @override
+  void updateAccount(
+    String id,
+    AgyAccountSlot Function(AgyAccountSlot current) transform,
+  ) {}
+
+  @override
+  Future<AgyAccountSlot?> refreshAccountQuota(String id) async => null;
+
+  @override
+  Future<({bool ok, String message, int? latencyMs})> testProxy(
+    String rawProxy,
+  ) async => (ok: false, message: '远程主机不支持本地代理测试', latencyMs: null);
+
+  @override
+  Future<AgyProxyCheck> checkProxyConflict({
+    String? dedicatedProxy,
+    bool probeExitIp = false,
+  }) async => const AgyProxyCheck(hasConflict: false, summary: '');
+
+  @override
+  int importAccountsJson(String raw) =>
+      throw const AgyUnavailable('Multi-account import is local only');
+
+  @override
+  String exportAccountsJson({Set<String>? ids}) => '[]';
+
+  @override
+  Future<AgyManualSignIn> startManualSignIn() => Future.error(
+    const AgyUnavailable(
+      'Remote SSH Antigravity uses its inline sign-in card',
+    ),
+  );
+
+  @override
   Future<void> stopAll() async {}
 
   @override

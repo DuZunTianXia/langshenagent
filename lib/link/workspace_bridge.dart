@@ -26,6 +26,7 @@ import '../kernel/extension_switches.dart';
 import '../usage/usage_ledger.dart';
 import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/antigravity/agy_runtime.dart';
 import '../kernel/kernel_types.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -927,6 +928,8 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.usage:
         return _usage((params['days'] as num?)?.toInt() ?? 7);
+      case LinkMethods.agy:
+        return await _agy(params);
       case LinkMethods.draft:
         return {
           'session': idOf(workspace.startAgent(_project(params['project']))),
@@ -2129,6 +2132,149 @@ class WorkspaceBridge {
       throw const LinkRemoteException(LinkErrors.notFound, 'Extension not found');
     }
     await store.delete(item);
+  }
+
+  Future<Map<String, Object?>> _agy(Map<String, Object?> params) async {
+    final runtime = AgyRuntime.local;
+    final action = params['action'] as String? ?? 'state';
+
+    ModelProvider? agyProvider() {
+      for (final p in ModelProviders.current.providers) {
+        if (p.protocol == ProviderProtocol.agy) return p;
+      }
+      return null;
+    }
+
+    Future<ModelProvider> ensureAgyProvider() async {
+      final existing = agyProvider();
+      if (existing != null) return existing;
+      final created = ModelProvider(
+        id: ModelProviders.current.newId('Antigravity'),
+        name: 'Antigravity',
+        protocol: ProviderProtocol.agy,
+        enabled: true,
+      );
+      await ModelProviders.current.save(created);
+      return ModelProviders.current.provider(created.id) ?? created;
+    }
+
+    Map<String, Object?> checkJson(AgyProxyCheck check) => {
+      'hasConflict': check.hasConflict,
+      'summary': check.summary,
+      'tunDetected': check.tunDetected,
+      'globalProxy': ?check.globalProxy,
+      'directIp': ?check.directIp,
+      'proxyIp': ?check.proxyIp,
+    };
+
+    switch (action) {
+      case 'state':
+        final version = await runtime.version();
+        final provider = agyProvider();
+        final check = await runtime.checkProxyConflict(probeExitIp: false);
+        return {
+          'version': version,
+          'enabled': provider?.enabled ?? false,
+          'proxy': provider?.baseUrl ?? '',
+          'activeId': runtime.activeAccountId,
+          'accounts': [for (final s in runtime.accounts) s.toJson()],
+          'proxyCheck': checkJson(check),
+        };
+      case 'switch':
+        final id = params['id'] as String? ?? '';
+        final ok = runtime.switchAccount(id);
+        if (!ok) {
+          throw LinkRemoteException(LinkErrors.notFound, 'No account $id');
+        }
+        return {'ok': true, 'activeId': runtime.activeAccountId};
+      case 'add':
+        final label = (params['label'] as String? ?? '').trim();
+        final email = (params['email'] as String?)?.trim();
+        final slot = runtime.addAccountSlot(
+          label: label.isEmpty ? '账号 ${runtime.accounts.length + 1}' : label,
+          email: email != null && email.isNotEmpty ? email : null,
+        );
+        return {'account': slot.toJson(), 'activeId': runtime.activeAccountId};
+      case 'import':
+        final raw = params['json'] as String? ?? '';
+        final count = runtime.importAccountsJson(raw);
+        return {
+          'count': count,
+          'activeId': runtime.activeAccountId,
+          'accounts': [for (final s in runtime.accounts) s.toJson()],
+        };
+      case 'export':
+        final rawIds = params['ids'];
+        final ids = rawIds is List
+            ? {for (final x in rawIds) if (x is String) x}
+            : null;
+        return {'json': runtime.exportAccountsJson(ids: ids)};
+      case 'remove':
+        final id = params['id'] as String? ?? '';
+        runtime.removeAccount(id);
+        return {'ok': true, 'activeId': runtime.activeAccountId};
+      case 'update':
+        final id = params['id'] as String? ?? '';
+        final hasNote = params.containsKey('note');
+        final hasProxy = params.containsKey('proxy');
+        final label = params['label'] as String?;
+        final note = params['note'] as String?;
+        final proxy = params['proxy'] as String?;
+        final rawTags = params['tags'];
+        final tags = rawTags is List
+            ? [
+                for (final t in rawTags)
+                  if (t is String && t.trim().isNotEmpty) t.trim(),
+              ]
+            : null;
+        runtime.updateAccount(
+          id,
+          (c) => c.copyWith(
+            label: label != null && label.trim().isNotEmpty
+                ? label.trim()
+                : c.label,
+            note: hasNote ? () => note?.trim() : null,
+            tags: tags ?? c.tags,
+            proxy: hasProxy
+                ? () => (proxy?.trim().isEmpty ?? true) ? null : proxy!.trim()
+                : null,
+          ),
+        );
+        return {'ok': true};
+      case 'refreshQuota':
+        final id = params['id'] as String? ?? '';
+        final updated = await runtime.refreshAccountQuota(id);
+        return {'account': updated?.toJson()};
+      case 'setProxy':
+        final proxy = (params['proxy'] as String? ?? '').trim();
+        final provider = await ensureAgyProvider();
+        await ModelProviders.current.save(provider.copyWith(baseUrl: proxy));
+        runtime.resetSpare();
+        return {'ok': true, 'proxy': proxy};
+      case 'setEnabled':
+        final enabled = params['enabled'] == true;
+        final provider = await ensureAgyProvider();
+        await ModelProviders.current.save(provider.copyWith(enabled: enabled));
+        return {'ok': true, 'enabled': enabled};
+      case 'testProxy':
+        final proxy = params['proxy'] as String? ?? '';
+        final res = await runtime.testProxy(proxy);
+        return {
+          'ok': res.ok,
+          'message': res.message,
+          'latencyMs': ?res.latencyMs,
+        };
+      case 'checkProxy':
+        final probe = params['probeExitIp'] == true;
+        final dedicated = params['proxy'] as String?;
+        final check = await runtime.checkProxyConflict(
+          dedicatedProxy: dedicated,
+          probeExitIp: probe,
+        );
+        return checkJson(check);
+      default:
+        throw LinkRemoteException('bad', 'Unknown agy action: $action');
+    }
   }
 
   Future<Map<String, Object?>> _usage(int days) async {

@@ -18,6 +18,7 @@ import '../models/model_welcome.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_agy_card.dart' show RemoteAgySetupCard;
+import '../settings/pages/antigravity_page.dart' show AgyProxyConflictBanner;
 import '../remote/remote_location.dart';
 import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
@@ -1573,6 +1574,12 @@ class _ChatScreenState extends State<ChatScreen>
                     _session.restart();
                   }
                 },
+              ),
+              AgyProxyConflictBanner(
+                model: _session.models?.selected.id,
+                isRemote: RemoteLocation.isRemote(
+                  _session.kernelContext.cwd ?? '',
+                ),
               ),
               // Windows: LangshenAgent Bash recommended to whoever runs commands
               // in neither it nor Git Bash, for a project on this machine.

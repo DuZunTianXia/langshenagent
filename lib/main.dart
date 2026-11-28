@@ -54,6 +54,7 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
+import 'kernel/antigravity/agy_runtime.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_environment.dart';
@@ -80,6 +81,7 @@ import 'models/codex/codex_api.dart' show loadCodexVersion;
 import 'models/featured_upstreams.dart';
 import 'models/magpie_follow.dart';
 import 'models/model_icons.dart';
+import 'models/model_provider.dart' show ProviderProtocol;
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
@@ -597,6 +599,17 @@ void followSettingsFiles(SettingsFiles files) {
   );
   // Settings → Models: the upstreams, kept in settings.json.
   ModelProviders.current = ModelProviders.settings(files.settings);
+  // Antigravity dedicated proxy: stored on the Antigravity ACP provider's
+  // baseUrl; empty falls back to the global NetworkProxy.
+  AgyRuntime.proxyOverride = () {
+    for (final provider in ModelProviders.current.providers) {
+      if (provider.protocol == ProviderProtocol.agy &&
+          provider.baseUrl.trim().isNotEmpty) {
+        return provider.baseUrl.trim();
+      }
+    }
+    return null;
+  };
   // The upstream that follows magpie: its models got again as it starts,
   // and now and then.
   MagpieFollow.current = MagpieFollow()..start();

@@ -1411,6 +1411,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           AgySettingsGroup(
             key: ValueKey(provider.id),
             onModels: _mergeAgyModels,
+            proxy: provider.baseUrl,
+            onSaveProxy: (proxy) =>
+                _save(_providerNow.copyWith(baseUrl: proxy)),
           ),
         ],
         if (provider.protocol.usesAccounts) ...[

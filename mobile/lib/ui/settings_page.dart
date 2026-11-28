@@ -8,6 +8,7 @@ import '../chat/user_message_style.dart';
 import '../link/link_store.dart';
 import '../link/phone_link.dart';
 import '../main.dart';
+import 'antigravity_page.dart';
 import 'bot_edit_page.dart';
 import 'link_status.dart';
 import 'md/md_theme.dart';
@@ -307,6 +308,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => ProvidersPage(link: widget.link!),
+                    ),
+                  ),
+                ),
+                const BDivider(),
+                BCell(
+                  icon: Icons.rocket_launch_outlined,
+                  title: 'Antigravity 多账号',
+                  subtitle: '多账号切换、配额监控、Cockpit 导入与独立代理',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AntigravityPage(link: widget.link!),
                     ),
                   ),
                 ),

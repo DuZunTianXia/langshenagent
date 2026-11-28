@@ -1126,6 +1126,12 @@ class PhoneLink extends ChangeNotifier {
   Future<Map<String, Object?>> usage({int days = 7}) =>
       _call(LinkMethods.usage, {'days': days}).then(_map);
 
+  /// Antigravity (ACP) multi-account management RPC (`state`, `switch`, `add`,
+  /// `import`, `export`, `remove`, `update`, `refreshQuota`, `setProxy`,
+  /// `setEnabled`, `testProxy`, `checkProxy`).
+  Future<Map<String, Object?>> agy(Map<String, Object?> params) =>
+      _call(LinkMethods.agy, params).then(_map);
+
   /// A picture a project shows as its icon.
   Future<Map<String, Object?>> icon(String id) async =>
       _map(await _call(LinkMethods.icon, {'id': id}));

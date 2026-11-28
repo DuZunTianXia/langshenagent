@@ -36,6 +36,54 @@ class _NoAgy implements AgyRuntime {
   Future<void> signIn({Future<void>? cancel}) => Future.error(_unavailable);
 
   @override
+  Future<AgyManualSignIn> startManualSignIn() => Future.error(_unavailable);
+
+  @override
+  void resetSpare() {}
+
+  @override
+  List<AgyAccountSlot> get accounts => const [];
+
+  @override
+  String? get activeAccountId => null;
+
+  @override
+  AgyAccountSlot addAccountSlot({required String label, String? email}) =>
+      throw _unavailable;
+
+  @override
+  bool switchAccount(String id) => false;
+
+  @override
+  void removeAccount(String id) {}
+
+  @override
+  void updateAccount(
+    String id,
+    AgyAccountSlot Function(AgyAccountSlot current) transform,
+  ) {}
+
+  @override
+  Future<AgyAccountSlot?> refreshAccountQuota(String id) async => null;
+
+  @override
+  Future<({bool ok, String message, int? latencyMs})> testProxy(
+    String rawProxy,
+  ) async => (ok: false, message: '当前平台不支持测试代理', latencyMs: null);
+
+  @override
+  Future<AgyProxyCheck> checkProxyConflict({
+    String? dedicatedProxy,
+    bool probeExitIp = false,
+  }) async => const AgyProxyCheck(hasConflict: false, summary: '');
+
+  @override
+  int importAccountsJson(String raw) => throw _unavailable;
+
+  @override
+  String exportAccountsJson({Set<String>? ids}) => '[]';
+
+  @override
   Future<void> signOut() => Future.error(_unavailable);
 
   @override

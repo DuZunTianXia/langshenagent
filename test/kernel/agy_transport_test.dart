@@ -116,6 +116,55 @@ class FakeRuntime implements AgyRuntime {
   Future<void> signIn({Future<void>? cancel}) async {}
 
   @override
+  Future<AgyManualSignIn> startManualSignIn() =>
+      throw UnimplementedError('startManualSignIn');
+
+  @override
+  void resetSpare() {}
+
+  @override
+  List<AgyAccountSlot> get accounts => const [];
+
+  @override
+  String? get activeAccountId => null;
+
+  @override
+  AgyAccountSlot addAccountSlot({required String label, String? email}) =>
+      throw UnimplementedError('addAccountSlot');
+
+  @override
+  bool switchAccount(String id) => false;
+
+  @override
+  void removeAccount(String id) {}
+
+  @override
+  void updateAccount(
+    String id,
+    AgyAccountSlot Function(AgyAccountSlot current) transform,
+  ) {}
+
+  @override
+  Future<AgyAccountSlot?> refreshAccountQuota(String id) async => null;
+
+  @override
+  Future<({bool ok, String message, int? latencyMs})> testProxy(
+    String rawProxy,
+  ) async => (ok: true, message: 'ok', latencyMs: 1);
+
+  @override
+  Future<AgyProxyCheck> checkProxyConflict({
+    String? dedicatedProxy,
+    bool probeExitIp = false,
+  }) async => const AgyProxyCheck(hasConflict: false, summary: '');
+
+  @override
+  int importAccountsJson(String raw) => 0;
+
+  @override
+  String exportAccountsJson({Set<String>? ids}) => '[]';
+
+  @override
   Future<void> signOut() async {}
 
   @override
