@@ -1429,7 +1429,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get menuContextPanel => '上下文面板';
 
   @override
-  String get menuAboutLangshenAgent => '关于 LangshenAgent';
+  String get menuAboutBaoCode => '关于 LangshenAgent';
 
   @override
   String get windowShowSidebar => '显示侧边栏';
@@ -1793,6 +1793,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agentImageUntitled => '图片';
 
   @override
+  String get welcomeDemoTitle => '演示：对比并重写一个限流中间件';
+
+  @override
+  String get welcomeDemoNoModel => '这是演示。要开始真正的对话，请先配置你自己的模型。';
+
+  @override
   String get chatTitleSummarize => '总结新标题';
 
   @override
@@ -1923,27 +1929,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get sidebarDeleteAgentTitle => '删除智能体？';
-
-  @override
-  String sidebarDeleteAgentMessage(String title) {
-    return '“$title”及其对话将被移除。';
-  }
-
-  @override
-  String get sidebarDeleteAgentsTitle => '删除智能体？';
-
-  @override
-  String sidebarDeleteAgentsMessage(int count) {
-    return '$count 个智能体及其对话将被删除，内核中的记录也会一并删除。此操作无法撤销。';
-  }
-
-  @override
-  String sidebarDeleteAgentMessageKernel(String title, String kernel) {
-    return '“$title”及其对话将被删除，$kernel 中的记录也会一并删除。此操作无法撤销。';
-  }
-
-  @override
   String get sidebarSearchAgents => '搜索智能体…';
 
   @override
@@ -2014,7 +1999,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String sidebarDeleteCount(int count) {
-    return '删除 $count 个智能体…';
+    return '删除 $count 个智能体';
   }
 
   @override
@@ -2032,11 +2017,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarDetachAside => '从主对话分离';
 
   @override
-  String sidebarDeleteAsidesToo(int count) {
-    return '它的 $count 个 /btw 子对话也会一并删除。';
-  }
-
-  @override
   String get btwCommandDetail => '在旁边另开一个对话提问';
 
   @override
@@ -2046,11 +2026,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get forkUnavailable => '此对话暂不能 Fork：要先发过消息，且所用的智能体支持 Fork。';
 
   @override
-  String get sidebarFoldAsides => '收起 /btw 子对话';
+  String get sidebarFoldAsides => '收起子对话';
 
   @override
   String sidebarUnfoldAsides(int count) {
-    return '展开 $count 个 /btw 子对话';
+    return '展开 $count 个子对话';
   }
 
   @override
@@ -2079,18 +2059,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarUnarchiveAll => '全部取消归档';
 
   @override
-  String get sidebarDeleteArchived => '删除全部已归档…';
-
-  @override
-  String get sidebarDeleteArchivedTitle => '删除已归档的智能体？';
-
-  @override
-  String sidebarDeleteArchivedMessage(int count) {
-    return '$count 个已归档的智能体及其对话将被删除，内核中的记录也会一并删除。此操作无法撤销。';
-  }
+  String get sidebarDeleteArchived => '删除全部已归档';
 
   @override
   String get sidebarRemoveFromList => '从列表移除';
+
+  @override
+  String sidebarAgentDeleted(String title) {
+    return '已删除「$title」';
+  }
+
+  @override
+  String sidebarAgentsDeleted(int count) {
+    return '已删除 $count 个智能体';
+  }
+
+  @override
+  String sidebarProjectRemoved(String name) {
+    return '已从列表移除「$name」';
+  }
+
+  @override
+  String sidebarWorkspaceDeleted(String name) {
+    return '已删除工作区「$name」';
+  }
 
   @override
   String get sidebarDropToPin => '拖到这里置顶';
@@ -2474,6 +2466,110 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolProposedGoal => '提议目标';
 
   @override
+  String get toolReadingOutput => '正在读取输出';
+
+  @override
+  String get toolReadOutput => '已读取输出';
+
+  @override
+  String get toolStopping => '正在停止';
+
+  @override
+  String get toolStopped => '已停止';
+
+  @override
+  String get toolListingTasks => '正在列出后台任务';
+
+  @override
+  String get toolListedTasks => '已列出后台任务';
+
+  @override
+  String get toolSendingTaskInput => '正在向任务发送输入';
+
+  @override
+  String get toolSentTaskInput => '已向任务发送输入';
+
+  @override
+  String get toolManagingTask => '正在管理任务';
+
+  @override
+  String get toolManagedTask => '已管理任务';
+
+  @override
+  String get toolSchedulingCron => '正在创建定时任务';
+
+  @override
+  String get toolScheduledCron => '已创建定时任务';
+
+  @override
+  String get toolSettingTimer => '正在设置计时器';
+
+  @override
+  String get toolSetTimer => '已设置计时器';
+
+  @override
+  String get toolScheduling => '正在调度';
+
+  @override
+  String get toolScheduled => '已调度';
+
+  @override
+  String get toolScheduleDaemon => '常驻';
+
+  @override
+  String get toolListingSubagents => '正在列出子代理';
+
+  @override
+  String get toolListedSubagents => '已列出子代理';
+
+  @override
+  String get toolStoppingSubagent => '正在停止子代理';
+
+  @override
+  String get toolStoppedSubagent => '已停止子代理';
+
+  @override
+  String get toolStoppingAllSubagents => '正在停止全部子代理';
+
+  @override
+  String get toolStoppedAllSubagents => '已停止全部子代理';
+
+  @override
+  String get toolManagingSubagents => '正在管理子代理';
+
+  @override
+  String get toolManagedSubagents => '已管理子代理';
+
+  @override
+  String toolSubagentCount(int count) {
+    return '$count 个子代理';
+  }
+
+  @override
+  String get toolDefiningSubagent => '正在定义子代理';
+
+  @override
+  String get toolDefinedSubagent => '已定义子代理';
+
+  @override
+  String get toolReadingMcpResource => '正在读取 MCP 资源';
+
+  @override
+  String get toolReadMcpResource => '已读取 MCP 资源';
+
+  @override
+  String get toolListingMcpResources => '正在列出 MCP 资源';
+
+  @override
+  String get toolListedMcpResources => '已列出 MCP 资源';
+
+  @override
+  String get toolAccessingMcpResource => '正在访问 MCP 资源';
+
+  @override
+  String get toolAccessedMcpResource => '已访问 MCP 资源';
+
+  @override
   String get goalAdopt => '设为目标';
 
   @override
@@ -2542,6 +2638,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String pastedTextChip(int number) {
     return '粘贴的文本 #$number';
   }
+
+  @override
+  String quoteChip(int number) {
+    return '引用 #$number';
+  }
+
+  @override
+  String get chatQuote => '引用';
+
+  @override
+  String get chatQuoteAside => '顺带一提';
 
   @override
   String pastedTextGone(String path) {
@@ -2646,6 +2753,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnFork => '从这里 Fork';
 
   @override
+  String get turnRetry => '重试本轮';
+
+  @override
   String get turnCopied => '已复制';
 
   @override
@@ -2671,6 +2781,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get turnSpeedLiveHint => '输出速度（最近 2 秒采样）';
+
+  @override
+  String get turnSpeedEstimatedHint => '预估输出速度';
 
   @override
   String get turnDurationHint => '本轮耗时';
@@ -3234,7 +3347,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get queuedRemove => '移出队列';
 
   @override
-  String get replySuggestionHint => '单击放进输入框，双击直接发送';
+  String replySuggestionHint(String key) {
+    return '单击放进输入框，双击直接发送，按住 $key 单击可多选';
+  }
 
   @override
   String get stopConfirmMessage => '要停止 Agent 吗？';
@@ -3660,7 +3775,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get generalSettingsPromptSuggestionsDescription =>
-      '每轮结束后，在输入框上方给出两三句你可能想发的话：单击放进输入框润色，双击直接发送；输入框空着时按 Tab 采用第一句。由 Agent 在回复末尾顺手写出，不额外请求模型。从下一条消息起生效。';
+      '每轮结束后，在输入框上方给出两到四句你可能想发的话：单击放进输入框润色，双击直接发送；按住 ⌘ 或 Ctrl 单击可多选，每句一行；输入框空着时按 Tab 采用第一句。由 Agent 在回复末尾顺手写出，不额外请求模型。从下一条消息起生效。';
 
   @override
   String generalSettingsCommitAttributionLabel(String name) {
@@ -5793,6 +5908,26 @@ class AppLocalizationsZh extends AppLocalizations {
       '例如 .git, node_modules, *.log';
 
   @override
+  String get gitAutoFetchSetting => 'Git 自动获取';
+
+  @override
+  String get gitAutoFetchSettingDescription =>
+      '定期在后台获取当前分支的远端更新，无需手动获取即可看到落后提交数。（git.autofetchInterval）';
+
+  @override
+  String get gitAutoFetchOff => '关闭';
+
+  @override
+  String gitAutoFetchMinutes(int minutes) {
+    return '每 $minutes 分钟';
+  }
+
+  @override
+  String gitAutoFetchSeconds(int seconds) {
+    return '每 $seconds 秒';
+  }
+
+  @override
   String get claudePathSetting => '路径';
 
   @override
@@ -6269,6 +6404,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get modelsDragToReorder => '拖动排序';
+
+  @override
   String get modelsFeaturedWhy => '为什么我看到这个？';
 
   @override
@@ -6386,6 +6524,10 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get modelsAccountsDescription =>
       '用 ChatGPT 账号登录，按套餐额度使用 Codex 模型。添加多个账号时，请求按下方的负载模式分配，额度用尽的账号会自动让给下一个。';
+
+  @override
+  String get modelsAccountsDescriptionAntigravity =>
+      '用 Google 账号登录，按套餐额度使用 Antigravity 的模型（Gemini、Claude），始终在 LangshenAgent 内置内核上运行。每组模型各有额度：某组用尽的账号只在这组模型上让给下一个。Google 发现账号在 Antigravity 之外使用时可能封号，请用可以承受损失的账号。';
 
   @override
   String get modelsAccountsNone => '还没有账号';
@@ -6606,6 +6748,10 @@ class AppLocalizationsZh extends AppLocalizations {
       '登录回调用的 1455 端口被其他程序占用了（例如 Docker 里的代理，或正在登录的 Codex CLI）。照常在浏览器里登录即可：登录后的页面会打不开或显示别的内容，把地址栏里的完整地址复制粘贴到下面。';
 
   @override
+  String get modelsAccountPortBusyAntigravity =>
+      '登录回调用的 51121 端口被其他程序占用了（例如 Antigravity 本身，或正在登录的代理）。照常在浏览器里登录即可：登录后的页面会打不开或显示别的内容，把地址栏里的完整地址复制粘贴到下面。';
+
+  @override
   String get modelsAccountCallback => '登录后的地址';
 
   @override
@@ -6613,6 +6759,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsProtocolAnthropic => 'Anthropic 兼容';
+
+  @override
+  String get modelsProtocolGemini => 'Gemini 兼容';
 
   @override
   String get modelsConnection => '连接';
@@ -6635,7 +6784,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'OpenAI 接口经本地代理转换 Claude Code 的请求和响应。';
+      'OpenAI 与 Gemini 接口经本地代理转换 Claude Code 的请求和响应。';
 
   @override
   String get modelsBaseUrl => 'Base URL';
@@ -6646,6 +6795,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsBaseUrlOpenAIHint => '按上游文档填写；路径里没有版本号（…/v1）时自动加 /v1。';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      '按上游文档填写（通常以 /v1beta 结尾）；只填域名时自动补 /v1beta。';
 
   @override
   String get modelsCustomUrls => '自定义地址';
@@ -6688,6 +6841,156 @@ class AppLocalizationsZh extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'Key 保存失败：$error';
   }
+
+  @override
+  String get agyCli => 'Antigravity ACP';
+
+  @override
+  String get agyProtocolDescription =>
+      'LangshenAgent 通过 ACP（Agent Client Protocol）驱动本机的 Antigravity CLI，不经本地代理。';
+
+  @override
+  String get agyCliDescription =>
+      'Google 官方的 Antigravity CLI，由 LangshenAgent 安装并保持最新。LangshenAgent 只通过官方 ACP 和它通信，完全符合官方 ACP 策略，不会导致封号。';
+
+  @override
+  String agyVersion(String version) {
+    return '版本 $version';
+  }
+
+  @override
+  String get agyNotInstalled => '未安装';
+
+  @override
+  String agyUpdateAvailable(String version) {
+    return '有新版本 $version';
+  }
+
+  @override
+  String get agyInstall => '安装';
+
+  @override
+  String get agyUpdate => '更新';
+
+  @override
+  String agyInstalling(int percent) {
+    return '正在安装… $percent%';
+  }
+
+  @override
+  String get agyAccount => 'Google 账号';
+
+  @override
+  String get agyAccountDescription =>
+      '登录会打开浏览器。登录状态和终端里的 agy 共用：退出登录时终端那边也会退出。';
+
+  @override
+  String get agySignIn => '登录';
+
+  @override
+  String get agySignOut => '退出登录';
+
+  @override
+  String get agySigningIn => '等待浏览器完成登录…';
+
+  @override
+  String agySignedIn(int count) {
+    return '已登录：$count 个模型';
+  }
+
+  @override
+  String get agyNotSignedIn => '未登录';
+
+  @override
+  String agyRemoteInstallTitle(String host) {
+    return '在 $host 上安装 Antigravity CLI';
+  }
+
+  @override
+  String agyRemoteInstallHint(String host) {
+    return '未在 $host 上检测到 Antigravity CLI（约 103 MB）。安装时会先尝试由服务器直连下载，无法直连时自动改为本机下载（同架构复用缓存）并分块上传。';
+  }
+
+  @override
+  String agyRemoteInstallingTitle(String host) {
+    return '正在 $host 上安装 Antigravity CLI';
+  }
+
+  @override
+  String agyRemoteInstallProbing(String host) {
+    return '正在探测 $host 直连下载…';
+  }
+
+  @override
+  String agyRemoteInstallDirect(String host) {
+    return '正在 $host 上直连下载…';
+  }
+
+  @override
+  String agyRemoteInstallDirectProgress(String host, int percent) {
+    return '正在 $host 上直连下载… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallLocal(String host) {
+    return '$host 无法直连 Google，正在本机下载…';
+  }
+
+  @override
+  String agyRemoteInstallLocalProgress(String host, int percent) {
+    return '$host 无法直连 Google，正在本机下载… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallUploading(String host, int percent) {
+    return '正在将 Antigravity CLI 传到 $host… $percent%';
+  }
+
+  @override
+  String agyRemoteSignInTitle(String host) {
+    return '在 $host 上登录 Antigravity';
+  }
+
+  @override
+  String agyRemoteSignInPrompt(String host) {
+    return '$host 上的 Antigravity CLI 尚未登录。在浏览器中完成 Google 授权后即可继续对话。';
+  }
+
+  @override
+  String get agyRemoteSignInPreparing => '正在准备 Google 登录链接…';
+
+  @override
+  String get agyRemoteSignInWaitingBrowser => '已在浏览器中打开 Google 登录页，等待授权完成…';
+
+  @override
+  String get agyRemoteSignInPasteHint =>
+      '已在浏览器中打开 Google 登录页。完成授权后，请将页面显示的授权码或完整回调链接粘贴到下方。';
+
+  @override
+  String get agyRemoteSignInStart => '去浏览器登录';
+
+  @override
+  String get agyRemoteOpenLink => '打开链接';
+
+  @override
+  String get agyRemoteCopyLink => '复制链接';
+
+  @override
+  String get agyRemoteLinkCopied => '已复制';
+
+  @override
+  String get agyRemoteCodePlaceholder => '粘贴授权码或回调链接';
+
+  @override
+  String get agyRemoteCodeSubmit => '完成登录';
+
+  @override
+  String agyRemoteErrorTitle(String host) {
+    return '$host 上的 Antigravity 暂不可用';
+  }
+
+  @override
+  String get agyRemoteRetry => '重试';
 
   @override
   String get modelsTest => '测试连接';
@@ -6776,6 +7079,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsTestModelFailed => '失败';
+
+  @override
+  String get modelsCopyTestError => '复制错误信息';
 
   @override
   String modelsTestFirstText(String seconds) {
@@ -7044,7 +7350,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      '这个模型的请求发往哪种接口，Base URL 和 Key 与上游相同。中转站同时提供多种接口时，可以让 Claude 模型走 Anthropic 接口、GPT 模型走 Responses。';
+      '这个模型的请求发往哪种接口，Base URL 和 Key 与上游相同。中转站同时提供多种接口时，可以让 Claude 模型走 Anthropic 接口、GPT 模型走 Responses、Gemini 模型走 Gemini 兼容。';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -7071,18 +7377,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsManage => '管理模型…';
-
-  @override
-  String modelsSwitchTitle(String name) {
-    return '切换到 $name？';
-  }
-
-  @override
-  String get modelsSwitchDetail =>
-      'Claude Code 会在新上游上重启，并用 --resume 接续当前对话。历史记录会原样发给新模型，部分上游首次处理会较慢。如果还有回复在进行，发送下一条消息时会先停止它。';
-
-  @override
-  String get modelsSwitchConfirm => '切换';
 
   @override
   String modelsFallbackHint(String picked, String fallback) {
@@ -7115,7 +7409,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get updatesSettingsDescription =>
-      'LangshenAgent 会在 langshenagent.dev 上检查新版本。';
+      'LangshenAgent 会在 agent.langshen.xyz 上检查新版本。';
 
   @override
   String get updateCurrentVersion => '当前版本';
@@ -7192,7 +7486,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String updateManual(String reason) {
-    return 'LangshenAgent 无法在当前位置自动更新（$reason），请从 langshenagent.dev 下载新版本。';
+    return 'LangshenAgent 无法在当前位置自动更新（$reason），请从 agent.langshen.xyz 下载新版本。';
   }
 
   @override
@@ -7200,7 +7494,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String updateUnfinished(String version, String current) {
-    return 'LangshenAgent $version 没有装上，当前仍是 $current。可以在“设置 → 更新”里重试，或者从 langshenagent.dev 下载安装。';
+    return 'LangshenAgent $version 没有装上，当前仍是 $current。可以在“设置 → 更新”里重试，或者从 agent.langshen.xyz 下载安装。';
   }
 
   @override
@@ -7837,6 +8131,31 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return '正在把 Claude Code 传到 $host… $percent%';
+  }
+
+  @override
+  String remoteStatusInstallingAgy(String kind, String host, int percent) {
+    return '$kind: $host（正在安装 Antigravity CLI $percent%）';
+  }
+
+  @override
+  String remoteStatusInstallingAgyUnsized(String kind, String host) {
+    return '$kind: $host（正在安装 Antigravity CLI...）';
+  }
+
+  @override
+  String remoteInstallingAgy(String host) {
+    return '正在 $host 上安装 Antigravity CLI…';
+  }
+
+  @override
+  String remoteInstallingAgyProgress(String host, int percent) {
+    return '正在 $host 上安装 Antigravity CLI… $percent%';
+  }
+
+  @override
+  String remoteUploadingAgy(String host, int percent) {
+    return '正在把 Antigravity CLI 传到 $host… $percent%';
   }
 
   @override
@@ -8761,17 +9080,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mobileRelayInvalid => '不是中继地址，应形如 https://relay.example.com';
 
   @override
-  String get mobileRelayPinned => '指定的中继';
-
-  @override
   String get mobileRelayCustom => '自定义';
 
   @override
   String get mobileRelayCustomAddress => '自定义地址';
 
   @override
-  String get mobileRelayCustomDescription =>
-      '你自己部署的中继（langshenagent-relay）的地址。';
+  String get mobileRelayCustomDescription => '你自己部署的中继（baocode-relay）的地址。';
+
+  @override
+  String get mobileRelayInUse => '正在使用';
+
+  @override
+  String get mobileRelayMoveUp => '上移';
+
+  @override
+  String get mobileRelayMoveDown => '下移';
+
+  @override
+  String get mobileRelayRemove => '移除';
+
+  @override
+  String get mobileRelayAdd => '添加中继';
+
+  @override
+  String get mobileRelayAddPick => '选择…';
 
   @override
   String get mobileRelayMode => '方式';
@@ -8783,11 +9116,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mobileRelayModeAutoDescription => '使用 LangshenAgent 的中继，自动选最近的一台。';
 
   @override
-  String get mobileRelayModePinned => '手动指定';
+  String get mobileRelayModePinned => '按顺序';
 
   @override
   String get mobileRelayModePinnedDescription =>
-      '只用你指定的一台：LangshenAgent 的某一台，或自定义地址。';
+      '用你列出的中继，从上往下：一台连不上时换下一台，前面的恢复后再换回去。可以是 LangshenAgent 的，也可以是自定义地址。';
 
   @override
   String get mobileRelayModeDirect => '仅直连';
@@ -8805,16 +9138,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileDirectPortInvalid => '端口要在 1024–65535 之间。';
-
-  @override
-  String get mobileDirectDomain => '直连域名';
-
-  @override
-  String get mobileDirectDomainDescription =>
-      '解析到这台电脑的域名（比如自己的 DDNS）。手机每次连接都重新解析，IPv6 变了也不用手动改地址。留空则只报 IP。';
-
-  @override
-  String get mobileDirectDomainInvalid => '不是有效域名：只能用字母、数字、点、横线。';
 
   @override
   String get mobileDirectAddress => '直连地址';
@@ -8850,6 +9173,79 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSectionStash => 'Stash';
+
+  @override
+  String get settingsSectionBuiltinCore => '内置内核';
+
+  @override
+  String get settingsBuiltinCoreKeywords => '内置内核 系统提示词 提示词 指令 prompt';
+
+  @override
+  String get builtinCoreSettingsTitle => '内置内核';
+
+  @override
+  String get builtinCoreSettingsDescription =>
+      '自定义 LangshenAgent 内置内核使用的系统提示词。修改仅对新对话生效，Bot 对话仍使用各自的提示词。';
+
+  @override
+  String get builtinCoreSystemPromptGroup => '系统提示词';
+
+  @override
+  String get builtinCoreSystemPromptMode => '模式';
+
+  @override
+  String builtinCoreSystemPromptModeLabel(String mode) {
+    return '系统提示词：$mode';
+  }
+
+  @override
+  String get builtinCoreModeDefault => '默认';
+
+  @override
+  String get builtinCoreModeAppend => '追加到默认';
+
+  @override
+  String get builtinCoreModeReplace => '替换默认';
+
+  @override
+  String get builtinCoreModeDefaultDetail => '使用 LangshenAgent 默认的核心指令。';
+
+  @override
+  String get builtinCoreModeAppendDetail => '保留默认核心指令，在末尾追加自定义内容。';
+
+  @override
+  String get builtinCoreModeReplaceDetail =>
+      '替换默认核心指令，仍保留自动记忆、输出风格、CLAUDE.md 和格式约定。';
+
+  @override
+  String get builtinCoreAppendLabel => '追加指令';
+
+  @override
+  String get builtinCoreAppendPlaceholder => '填写要追加到默认系统提示词末尾的指令…';
+
+  @override
+  String get builtinCoreReplaceLabel => '自定义核心指令';
+
+  @override
+  String get builtinCoreReplacePlaceholder => '填写用于替换默认核心指令的系统提示词…';
+
+  @override
+  String get builtinCoreLoadDefault => '载入默认原文';
+
+  @override
+  String get builtinCoreResetDefault => '恢复默认';
+
+  @override
+  String get builtinCoreDefaultPromptTitle => '默认系统提示词';
+
+  @override
+  String get builtinCoreDefaultPromptDescription => '未替换时内置内核使用的默认核心指令，可供参考。';
+
+  @override
+  String get builtinCoreCopyDefault => '复制';
+
+  @override
+  String get builtinCoreCopiedDefault => '已复制';
 
   @override
   String get settingsSectionCustomize => '自定义';
@@ -9022,6 +9418,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashPolishing => '润色中…';
 
   @override
+  String get stashCancelPolish => '停止润色';
+
+  @override
   String get stashPolishHint => '让 AI 把选中的文字理顺，保持你的原意，不加结构';
 
   @override
@@ -9029,6 +9428,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerPolishing => '增强中…';
+
+  @override
+  String get composerCancelPolish => '停止增强';
 
   @override
   String get composerPolishHint =>
@@ -10071,7 +10473,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get browserWelcomeTry => '试试对 agent 说：「打开 langshenagent.dev 看看下载页」。';
+  String get browserWelcomeTry => '试试对 agent 说：「打开 agent.langshen.xyz 看看下载页」。';
 
   @override
   String get browserWelcomeUnpacked => '开发者模式 zip';
@@ -10087,6 +10489,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get cmdModelWelcome => '设置模型...';
+
+  @override
+  String get cmdWelcomeDemo => '查看演示对话';
 
   @override
   String get modelWelcomeTitle => '选一个模型开始';
@@ -10154,7 +10559,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 remote server host';
+      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 技能 skills remote server host';
 
   @override
   String get sshSettingsDescription => '远程项目连接的服务器：地址、登录方式、跳板机，以及每台用的内核。';
@@ -10364,7 +10769,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get channelSetupStep =>
-      'LangshenAgent 会在浏览器里打开 langshenagent.dev，网页显示完成后，这里会自动继续。';
+      'LangshenAgent 会在浏览器里打开 agent.langshen.xyz，网页显示完成后，这里会自动继续。';
 
   @override
   String get channelSetupWaitingTitle => '正在等待浏览器完成…';
@@ -10382,7 +10787,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelSetupAddressCopied => '已复制';
 
   @override
-  String get channelSetupOffline => '连不上 langshenagent.dev，需要联网才能完成设置。';
+  String get channelSetupOffline => '连不上 agent.langshen.xyz，需要联网才能完成设置。';
 
   @override
   String get channelSetupRetry => '重试';
@@ -10434,7 +10839,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get channelSetupFinding => '马上就好。';
 
   @override
-  String get channelSetupSiteOfflineTitle => '连不上 langshenagent.dev';
+  String get channelSetupSiteOfflineTitle => '连不上 agent.langshen.xyz';
 
   @override
   String get channelSetupSiteOffline => '需要联网读取渠道信息，请检查网络后重试。';
@@ -10444,7 +10849,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get channelSetupUnavailable =>
-      '这份安装包对应的渠道还没有开通账号服务。如果你是从别的渠道下载的，去浏览器确认一下来源；否则请联系提供安装包的一方，或到 langshenagent.dev 下载普通版。';
+      '这份安装包对应的渠道还没有开通账号服务。如果你是从别的渠道下载的，去浏览器确认一下来源；否则请联系提供安装包的一方，或到 agent.langshen.xyz 下载普通版。';
 
   @override
   String get channelSetupConfirmAgain => '去浏览器确认';
@@ -13287,6 +13692,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteLocalAccessAskAgain => '改回每次询问';
 
   @override
+  String get remoteShareUserSkillsGroup => '技能';
+
+  @override
+  String get remoteShareUserSkills => '共享本机用户级 Skills';
+
+  @override
+  String get remoteShareUserSkillsDetail =>
+      '将本机的用户级 skills（~/.claude/skills）映射到远端临时目录供 SSH 内核使用，不改动远端原有配置。若远端已有同名 skill，优先保留远端版本。';
+
+  @override
   String get sidePanelPorts => '端口';
 
   @override
@@ -13660,4 +14075,84 @@ class AppLocalizationsZh extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name”已存在，要替换它吗？';
   }
+
+  @override
+  String get tailStart => '实时追踪(tail -f)';
+
+  @override
+  String get tailStop => '停止实时追踪(tail -f)';
+
+  @override
+  String get tailSaveFirst => '请先保存更改后再开启实时追踪';
+
+  @override
+  String get tailResume => '滚动到底部并继续追踪';
+
+  @override
+  String get cmdToggleTail => '切换实时追踪(tail -f)';
+
+  @override
+  String get tailReadOnlyHint => '实时追踪(tail -f)中为只读，关闭追踪后可编辑';
+
+  @override
+  String get menuAboutLangshenAgent => '关于 LangshenAgent';
+
+  @override
+  String get sidebarDeleteAgentTitle => '删除智能体？';
+
+  @override
+  String sidebarDeleteAgentMessage(String title) {
+    return '“$title”及其对话将被移除。';
+  }
+
+  @override
+  String get sidebarDeleteAgentsTitle => '删除智能体？';
+
+  @override
+  String sidebarDeleteAgentsMessage(int count) {
+    return '$count 个智能体及其对话将被删除，内核中的记录也会一并删除。此操作无法撤销。';
+  }
+
+  @override
+  String sidebarDeleteAgentMessageKernel(String title, String kernel) {
+    return '“$title”及其对话将被删除，$kernel 中的记录也会一并删除。此操作无法撤销。';
+  }
+
+  @override
+  String sidebarDeleteAsidesToo(int count) {
+    return '它的 $count 个 /btw 子对话也会一并删除。';
+  }
+
+  @override
+  String get sidebarDeleteArchivedTitle => '删除已归档的智能体？';
+
+  @override
+  String sidebarDeleteArchivedMessage(int count) {
+    return '$count 个已归档的智能体及其对话将被删除，内核中的记录也会一并删除。此操作无法撤销。';
+  }
+
+  @override
+  String modelsSwitchTitle(String name) {
+    return '切换到 $name？';
+  }
+
+  @override
+  String get modelsSwitchDetail =>
+      'Claude Code 会在新上游上重启，并用 --resume 接续当前对话。历史记录会原样发给新模型，部分上游首次处理会较慢。如果还有回复在进行，发送下一条消息时会先停止它。';
+
+  @override
+  String get modelsSwitchConfirm => '切换';
+
+  @override
+  String get mobileRelayPinned => '指定的中继';
+
+  @override
+  String get mobileDirectDomain => '直连域名';
+
+  @override
+  String get mobileDirectDomainDescription =>
+      '解析到这台电脑的域名（比如自己的 DDNS）。手机每次连接都重新解析，IPv6 变了也不用手动改地址。留空则只报 IP。';
+
+  @override
+  String get mobileDirectDomainInvalid => '不是有效域名：只能用字母、数字、点、横线。';
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
@@ -53,6 +54,7 @@ class EngineOptions {
     this.configDir,
     this.productName = 'LangshenAgent',
     this.systemPrompt,
+    this.coreSystemPrompt,
     this.tools,
     this.maxTurns,
     this.strictMcpConfig = false,
@@ -83,6 +85,7 @@ class EngineOptions {
     configDir: asText(json['configDir']),
     productName: asText(json['productName']) ?? 'LangshenAgent',
     systemPrompt: asString(json['systemPrompt']),
+    coreSystemPrompt: asString(json['coreSystemPrompt']),
     tools: json['tools'] is List
         ? [...asList(json['tools']).whereType<String>()]
         : null,
@@ -142,6 +145,10 @@ class EngineOptions {
   /// The system prompt in place of the agent's own (`--system-prompt`).
   final String? systemPrompt;
 
+  /// Replaces the agent's own default core instructions while keeping memory,
+  /// output style, budget, and any appended host instructions.
+  final String? coreSystemPrompt;
+
   /// The only tools offered (`--tools`); all when null.
   final List<String>? tools;
 
@@ -179,6 +186,7 @@ class EngineOptions {
     'configDir': ?configDir,
     'productName': productName,
     'systemPrompt': ?systemPrompt,
+    'coreSystemPrompt': ?coreSystemPrompt,
     'tools': ?tools,
     'maxTurns': ?maxTurns,
     'strictMcpConfig': strictMcpConfig,
@@ -288,17 +296,12 @@ class AgentSession {
   /// The folder the agent's own memory of this project is kept in; null
   /// when that is turned off (`autoMemoryEnabled`,
   /// `CLAUDE_CODE_DISABLE_AUTO_MEMORY`).
-  String? get autoMemoryDir {
-    if (settings['autoMemoryEnabled'] == false) return null;
-    final off = environment['CLAUDE_CODE_DISABLE_AUTO_MEMORY'];
-    if (off != null && off.isNotEmpty && off != '0' && off != 'false') {
-      return null;
-    }
-    if (asText(settings['autoMemoryDirectory']) case final dir?) {
-      return p.normalize(paths.expandHome(dir));
-    }
-    return p.join(paths.projectDir(_realCwd), 'memory');
-  }
+  String? get autoMemoryDir => MemoryLoader.autoMemoryDir(
+    paths: paths,
+    settings: settings,
+    environment: environment,
+    cwd: _realCwd,
+  );
 
   /// [cwd] with its links followed, as the memory folder is named after.
   late final String _realCwd = () {
@@ -584,8 +587,20 @@ class AgentSession {
     return modelWindow;
   }
 
-  /// The free room kept before compacting.
-  int get compactBuffer => contextWindow >= 100000 ? 33000 : contextWindow ~/ 5;
+  /// The free room kept before compacting: more of it when
+  /// `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` asks to compact at a lower share of
+  /// the window (never less). As Claude Code's, the share is of the window
+  /// but the room kept for the answer (20K of the 33K).
+  int get compactBuffer {
+    final window = contextWindow;
+    final buffer = window >= 100000 ? 33000 : window ~/ 5;
+    final percent = double.tryParse(
+      environment['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE']?.trim() ?? '',
+    );
+    if (percent == null || !(percent > 0 && percent <= 100)) return buffer;
+    final effective = window - math.min(20000, buffer);
+    return math.max(buffer, window - (effective * percent / 100).floor());
+  }
 
   /// The effort in effect: the one asked for, else the settings', else the
   /// model's own.

@@ -40,10 +40,10 @@ void main() {
       ),
       filesOf: (project) => (
         files: _MemoryFiles({
-          '~/code/langshenagent/README.md': '# LangshenAgent',
-          '~/code/langshenagent/lib/chat/chat_history_view.dart': 'class View {}',
-          '~/code/langshenagent/assets/logo.png': null,
-          '~/code/langshenagent/node_modules/x/index.js': '',
+          '~/code/baocode/README.md': '# BaoCode',
+          '~/code/baocode/lib/chat/chat_history_view.dart': 'class View {}',
+          '~/code/baocode/assets/logo.png': null,
+          '~/code/baocode/node_modules/x/index.js': '',
           '/tmp/a.log': 'started',
         }),
         paths: p.posix,
@@ -118,28 +118,114 @@ void main() {
     expect(parsed.address.relays, offer.relays);
   });
 
-  test('one relay picked: kept to, told and bound to alone; automatic '
-      'again, all of LangshenAgent\'s', () async {
+  test('relays listed: the first bound to alone, all told and kept; '
+      'automatic again, all of BaoCode\'s', () async {
     await host.setEnabled(true);
     expect(platform.boundRelays, defaultLinkRelays);
-    // The one in use picked at first.
+    // The one in use listed at first.
     await host.setRelayMode(LinkRelayMode.pinned);
     expect(host.relays, [defaultLinkRelays.first]);
     expect(platform.boundRelays, host.relays);
 
-    await host.pinRelay(defaultLinkRelays.last);
+    await host.setPinnedRelays([defaultLinkRelays.last]);
     expect(platform.boundRelays, [defaultLinkRelays.last]);
 
-    // One at an address of one's own.
-    await host.pinRelay('https://relay.example.com');
-    expect(platform.boundRelays, ['https://relay.example.com']);
+    // One at an address of one's own first, BaoCode's after it.
+    const own = 'https://relay.example.com';
+    final binds = platform.binds;
+    await host.setPinnedRelays([own, defaultLinkRelays.last, own]);
+    expect(host.relays, [own, defaultLinkRelays.last]);
+    expect(host.activeRelay, own);
+    expect(platform.boundRelays, [own]);
+    expect(platform.binds, binds + 1);
     expect(platform.kept['relayMode'], 'pinned');
-    expect(platform.kept['pinnedRelay'], 'https://relay.example.com');
+    expect(platform.kept['pinnedRelays'], [own, defaultLinkRelays.last]);
+    expect(platform.kept['pinnedRelay'], own);
     final offer = (await host.beginPairing())!;
-    expect(offer.relays, ['https://relay.example.com']);
+    expect(offer.relays, [own, defaultLinkRelays.last]);
+
+    // One added after the one bound to: not bound again.
+    await host.setPinnedRelays([...host.relays, defaultLinkRelays.first]);
+    expect(platform.binds, binds + 1);
+    // None: nothing changed.
+    await host.setPinnedRelays(const []);
+    expect(host.relays, hasLength(3));
 
     await host.setRelayMode(LinkRelayMode.auto);
     expect(platform.boundRelays, defaultLinkRelays);
+  });
+
+  group('relays listed, in order', () {
+    const first = 'https://relay.example.com';
+    const second = 'https://relay.other.com';
+    const third = 'https://relay.third.com';
+
+    setUp(() async {
+      host.dispose();
+      host = LinkHost(
+        workspace: workspace,
+        platform: platform,
+        relayFailover: const Duration(milliseconds: 20),
+        relayRecheck: const Duration(milliseconds: 60),
+      );
+      await host.load();
+      await host.setEnabled(true);
+      await host.setPinnedRelays([first, second, third]);
+      expect(platform.boundRelays, [first]);
+    });
+
+    Future<void> settle() =>
+        Future<void>.delayed(const Duration(milliseconds: 150));
+
+    test('the next that answers when the one kept to is out of reach; '
+        'back to the first once it answers', () async {
+      platform.network.relaysDown.addAll([first, second]);
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, third);
+      expect(platform.boundRelays, [third]);
+      // All still told: a phone reaches it through the one it fell to.
+      final offer = (await host.beginPairing())!;
+      expect(offer.relays, containsAll([first, second, third]));
+
+      platform.network.relaysDown.remove(first);
+      await settle();
+      expect(host.activeRelay, first);
+      expect(platform.boundRelays, [first]);
+      // Kept to the first: none looked at any more.
+      platform.probed.clear();
+      await settle();
+      expect(platform.probed, isEmpty);
+      // The list kept as it was.
+      expect(host.relays, [first, second, third]);
+    });
+
+    test('none answers: it stays, binding no other', () async {
+      final binds = platform.binds;
+      platform.network.relaysDown.addAll([first, second, third]);
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, first);
+      expect(platform.binds, binds);
+      expect(platform.probed, containsAll([second, third]));
+    });
+
+    test('one that turns it away is left, and not gone back to', () async {
+      platform.network.relaysDenying[first] = 'banned';
+      await platform.node!.changed();
+      await settle();
+      expect(host.activeRelay, second);
+      await settle();
+      expect(host.activeRelay, second);
+      expect(platform.probed, isNot(contains(first)));
+
+      // The list changed: the first tried again.
+      platform.network.relaysDenying.clear();
+      await host.setPinnedRelays([second, first]);
+      expect(host.activeRelay, second);
+      await host.setPinnedRelays([first, second]);
+      expect(host.activeRelay, first);
+    });
   });
 
   test(
@@ -188,8 +274,8 @@ void main() {
     expect(host.linkPort, 51000);
   });
 
-  test('relays of one\'s own kept before there was a choice: the first '
-      'picked', () async {
+  test('relays of one\'s own kept before there was a choice: listed, in '
+      'order', () async {
     host.dispose();
     platform.kept = {
       'relays': ['https://relay.example.com', 'https://relay.other.com'],
@@ -197,6 +283,20 @@ void main() {
     host = LinkHost(workspace: workspace, platform: platform);
     await host.load();
     expect(host.relayMode, LinkRelayMode.pinned);
+    expect(host.relays, [
+      'https://relay.example.com',
+      'https://relay.other.com',
+    ]);
+  });
+
+  test('one relay picked before there were more: listed alone', () async {
+    host.dispose();
+    platform.kept = {
+      'relayMode': 'pinned',
+      'pinnedRelay': 'https://relay.example.com',
+    };
+    host = LinkHost(workspace: workspace, platform: platform);
+    await host.load();
     expect(host.relays, ['https://relay.example.com']);
   });
 
@@ -330,13 +430,13 @@ void main() {
     expect(state.device.name, 'Test Mac');
     expect(
       [for (final p in state.projects) p.name],
-      ['langshenagent', 'cursor-docs', 'api-gateway'],
+      ['baocode', 'cursor-docs', 'api-gateway'],
     );
     expect(state.projects.first.branch, 'main');
     final first = state.sessions.firstWhere(
       (s) => s.title == 'Sticky user message on scroll',
     );
-    expect(first.project, '~/code/langshenagent');
+    expect(first.project, '~/code/baocode');
 
     final opened = LinkSessionUpdate.fromJson(
       (await peer.call(LinkMethods.open, {'session': first.id}))!
@@ -480,7 +580,7 @@ void main() {
         .session
         .attach();
     final listed =
-        (await peer.call(LinkMethods.files, {'project': '~/code/langshenagent'}))!
+        (await peer.call(LinkMethods.files, {'project': '~/code/baocode'}))!
             as Map;
     // Not what the index leaves out (node_modules).
     expect(listed['paths'], [
@@ -495,7 +595,7 @@ void main() {
     // A folder as it is on disk: what the list leaves out too.
     expect(
       await peer.call(LinkMethods.folder, {
-        'project': '~/code/langshenagent',
+        'project': '~/code/baocode',
         'path': '',
       }),
       {
@@ -505,7 +605,7 @@ void main() {
     );
     expect(
       await peer.call(LinkMethods.folder, {
-        'project': '~/code/langshenagent',
+        'project': '~/code/baocode',
         'path': 'node_modules/x',
       }),
       {
@@ -515,7 +615,7 @@ void main() {
     );
     await expectLater(
       peer.call(LinkMethods.folder, {
-        'project': '~/code/langshenagent',
+        'project': '~/code/baocode',
         'path': '../..',
       }),
       throwsA(
@@ -525,23 +625,23 @@ void main() {
 
     final read =
         (await peer.call(LinkMethods.read, {
-              'project': '~/code/langshenagent',
+              'project': '~/code/baocode',
               'path': 'lib/chat/chat_history_view.dart',
             }))!
             as Map;
     expect(read['text'], 'class View {}');
     final image =
         (await peer.call(LinkMethods.read, {
-              'project': '~/code/langshenagent',
+              'project': '~/code/baocode',
               'path': 'assets/logo.png',
             }))!
             as Map;
     expect(image['binary'], isTrue);
 
     for (final (project, path) in [
-      ('~/code/langshenagent', '../../.ssh/id_ed25519'),
-      ('~/code/langshenagent', ''),
-      ('~', 'code/langshenagent/README.md'),
+      ('~/code/baocode', '../../.ssh/id_ed25519'),
+      ('~/code/baocode', ''),
+      ('~', 'code/baocode/README.md'),
     ]) {
       await expectLater(
         peer.call(LinkMethods.read, {'project': project, 'path': path}),
@@ -561,7 +661,7 @@ void main() {
     final peer = await pair();
     Future<Object?> send(String text, String id) => peer.call(
       LinkMethods.send,
-      {'project': '~/code/langshenagent', 'text': text, 'id': id},
+      {'project': '~/code/baocode', 'text': text, 'id': id},
     );
     final first = await send('only once', 'm1');
     // Its answer lost, sent again: answered as before.
@@ -582,14 +682,14 @@ void main() {
     final peer = await pair();
     final read =
         (await peer.call(LinkMethods.read, {
-              'project': '~/code/langshenagent',
+              'project': '~/code/baocode',
               'path': '/tmp/./a.log',
             }))!
             as Map;
     expect(read['text'], 'started');
     await expectLater(
       peer.call(LinkMethods.read, {
-        'project': '~/code/langshenagent',
+        'project': '~/code/baocode',
         'path': '/tmp/none.log',
       }),
       throwsA(
@@ -599,7 +699,7 @@ void main() {
     // As it is, for an app of the phone's to open.
     final file =
         (await peer.call(LinkMethods.download, {
-              'project': '~/code/langshenagent',
+              'project': '~/code/baocode',
               'path': '/tmp/a.log',
             }))!
             as Map;
@@ -613,7 +713,7 @@ void main() {
       workspace: workspace,
       platform: platform,
       filesOf: (project) => (
-        files: _MemoryFiles({'~/code/langshenagent/README.md': '#'}),
+        files: _MemoryFiles({'~/code/baocode/README.md': '#'}),
         paths: p.posix,
       ),
       reachHost: (project) async => throw StateError('ssh: timed out'),
@@ -621,8 +721,8 @@ void main() {
     await host.load();
     final peer = await pair();
     for (final (method, params) in [
-      (LinkMethods.files, {'project': '~/code/langshenagent'}),
-      (LinkMethods.read, {'project': '~/code/langshenagent', 'path': 'README.md'}),
+      (LinkMethods.files, {'project': '~/code/baocode'}),
+      (LinkMethods.read, {'project': '~/code/baocode', 'path': 'README.md'}),
     ]) {
       await expectLater(
         peer.call(method, params),
@@ -976,7 +1076,7 @@ void main() {
     await turn('two');
     await _until(() => platform.posted.isNotEmpty);
     final (url, body) = platform.posted.single;
-    expect(url.toString(), 'https://push.langshenagent.dev/v1/push');
+    expect(url.toString(), 'https://push.baocode.dev/v1/push');
     final key = '${host.id}/${session.id}';
     expect(body, {
       'token': token,

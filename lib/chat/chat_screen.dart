@@ -3,24 +3,26 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../base/mouse_navigation.dart';
-import '../channel/channel_setup.dart';
 import '../ide/ide_menu.dart';
+import '../kernel/claude_code/claude_code_translator.dart'
+    show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
+import '../remote/remote_agy_card.dart' show RemoteAgySetupCard;
 import '../remote/remote_location.dart';
 import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
+import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../workspace/editor_launcher.dart';
@@ -41,6 +43,7 @@ import 'resume_after_reset.dart';
 import 'chat_width.dart';
 import 'composer/command_details.dart';
 import 'composer/composer.dart';
+import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
 import 'composer/composer_mock_data.dart';
 import 'composer/file_mentions.dart';
@@ -99,6 +102,7 @@ class ChatScreen extends StatefulWidget {
     this.onOpenChange,
     this.onOpenCode,
     this.fileLinks,
+    this.followPlan,
     this.onOpenTerminalTask,
     this.colorizeCode,
     this.colorizeCodeBlock,
@@ -234,6 +238,11 @@ class ChatScreen extends StatefulWidget {
   /// [onOpenChange]). None: only those two open.
   final FileLinkTarget? fileLinks;
 
+  /// Whether the agent writing its plan should open it beside the chat
+  /// automatically: checked as it is written (e.g. false for a window behind
+  /// another). Null means always, while on screen.
+  final bool Function()? followPlan;
+
   final ValueChanged<KernelTask>? onOpenTerminalTask;
 
   /// Colors the code the agent cites.
@@ -335,10 +344,10 @@ class _ChatScreenState extends State<ChatScreen>
   late final ChatSession _session = widget.session ?? ChatSession();
   final GlobalKey<ChatComposerState> _composerKey = GlobalKey();
 
-  /// The suggested reply just put in the composer: its bar stays a double
-  /// click's time more, for a second click to send it.
-  String? _pickedReply;
-  Timer? _pickedReplyFor;
+  /// The suggested replies put in the composer, as put in, each on a line:
+  /// their bar stays while it holds just them, for more to be put in beside
+  /// them, or a second click to send one.
+  List<String> _pickedReplies = const [];
   final GlobalKey _historyKey = GlobalKey();
   bool _contextPanelOpen = false;
   bool _renaming = false;
@@ -507,7 +516,6 @@ class _ChatScreenState extends State<ChatScreen>
     _session.addListener(_checkStarting);
     _planShown = _session.plan?.seq;
     _session.addListener(_followPlan);
-    _session.addListener(_welcomeToModels);
     _restoreAgents();
     ChatWidth.current.addListener(_widthChanged);
     ChatMinimap.enabled.addListener(_widthChanged);
@@ -519,6 +527,12 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shown = TickerMode.valuesOf(context).enabled;
+  }
+
+  @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     _wasStarting = _starting;
@@ -526,11 +540,9 @@ class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
-    _pickedReplyFor?.cancel();
     _backMinimapRoom.dispose();
     _session.removeListener(_checkStarting);
     _session.removeListener(_followPlan);
-    _session.removeListener(_welcomeToModels);
     ChatWidth.current.removeListener(_widthChanged);
     ChatMinimap.enabled.removeListener(_widthChanged);
     _existence?.dispose();
@@ -557,40 +569,19 @@ class _ChatScreenState extends State<ChatScreen>
   /// The sequence of the plan writing last shown.
   int? _planShown;
 
+  /// Whether this chat is on screen (not kept offstage in an inactive IDE
+  /// chat tab, a hidden IDE chat panel, or under an aside).
+  bool _shown = true;
+
   /// Shows the plan beside the chat as the agent writes it: the file read
-  /// anew each time.
+  /// anew each time, only while this chat is on screen and allowed to follow
+  /// (not from a background window).
   void _followPlan() {
     if (_session.plan case final plan? when plan.seq != _planShown) {
       _planShown = plan.seq;
+      if (!_shown || !(widget.followPlan?.call() ?? true)) return;
       _openFile(FileOpenRequest(plan.path, plan: true));
     }
-  }
-
-  /// Whether the welcome to models waits for the channel build's setup.
-  bool _awaitingSetup = false;
-
-  /// No model to run on, the first time for the app: what setting one up
-  /// is, by itself; after that, from the banner and the model's pill. The
-  /// channel build's setup first (lib/channel/).
-  void _welcomeToModels() {
-    // The channel build's model is its account's: no setting one up.
-    if (ChannelSetup.channelBuild) return;
-    if (!_session.health.noModel || ModelWelcome.welcomed) return;
-    if (ChannelSetup.current case final setup? when !setup.done) {
-      if (_awaitingSetup) return;
-      _awaitingSetup = true;
-      // Once its welcome closed, with Get Started.
-      unawaited(
-        setup.started.then((_) {
-          if (mounted) _welcomeToModels();
-        }),
-      );
-      return;
-    }
-    ModelWelcome.welcomed = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(showModelWelcome(context));
-    });
   }
 
   // --- Keys ------------------------------------------------------------------
@@ -816,35 +807,49 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
-  /// What the agent suggests the user send next, while nothing is typed:
-  /// one picked is put in the composer, to be edited and sent.
+  /// What the agent suggests the user send next, while nothing is typed
+  /// but those picked: each picked is put in the composer, on a line of its
+  /// own, to be edited and sent with the others.
   Widget? _buildReplySuggestions() {
     final suggestions = _session.replySuggestions;
     if (suggestions.isEmpty) return null;
     final draft = _session.draft;
-    final picked = _pickedReply != null && draft.content == _pickedReply;
-    if (!picked &&
+    final picked =
+        _pickedReplies.isNotEmpty &&
+            draft.images.isEmpty &&
+            draft.content == _pickedReplies.join('\n')
+        ? _pickedReplies
+        : const <String>[];
+    if (picked.isEmpty &&
         ((draft.content?.trim().isNotEmpty ?? false) ||
             draft.images.isNotEmpty)) {
       return null;
     }
+    // In place of what the composer holds: only those picked, or nothing.
+    void putIn(List<String> replies) {
+      _composerKey.currentState?.clear();
+      if (replies.isNotEmpty) draft.restore(replies.join('\n'), const []);
+      setState(() => _pickedReplies = replies);
+    }
+
     return ReplySuggestionBar(
       suggestions: suggestions,
+      picked: picked,
       playKey:
           '${identityHashCode(_session)}\u0000${suggestions.join('\u0000')}',
-      onPick: (said) {
-        draft.restore(said, const []);
-        _pickedReplyFor?.cancel();
-        setState(() => _pickedReply = said);
-        _pickedReplyFor = Timer(kDoubleTapTimeout, () {
-          if (mounted) setState(() => _pickedReply = null);
-        });
-      },
+      onPick: (said) => putIn([said]),
+      onToggle: (said) => putIn(
+        picked.contains(said)
+            ? [
+                for (final other in picked)
+                  if (other != said) other,
+              ]
+            : [...picked, said],
+      ),
       onSend: (said) {
-        _pickedReplyFor?.cancel();
         // Put in at the first click: sent now, not left there too.
-        if (_pickedReply == said) _composerKey.currentState?.clear();
-        _pickedReply = null;
+        if (picked.isNotEmpty) _composerKey.currentState?.clear();
+        setState(() => _pickedReplies = const []);
         _session.send(
           ComposerMessage(text: said),
           editor: widget.openEditor,
@@ -900,6 +905,7 @@ class _ChatScreenState extends State<ChatScreen>
           : (change) => open(change, _session.originalOf(change)),
       fileActions: _fileActions,
       onStopTask: _session.stopTask,
+      canStopTask: _session.canStopTask,
       canOpenTask: (task) => task.kind == KernelTaskKind.command
           ? widget.onOpenTerminalTask != null
           : _session.agentOf(task) != null,
@@ -960,7 +966,16 @@ class _ChatScreenState extends State<ChatScreen>
     return _commands;
   }
 
-  static const _asideCommand = 'btw';
+  static const _asideCommand = ComposerDraft.asideCommand;
+
+  /// Text selected in the conversation, quoted in the message being
+  /// written (see [ChatHistoryView.onQuote]).
+  void _quote(String text) => _session.draft.insertQuote(text);
+
+  /// …or in a `/btw` one, where there are conversations beside this one.
+  ValueChanged<String>? get _quoteAside => widget.onSideQuestion == null
+      ? null
+      : (text) => _session.draft.insertQuote(text, aside: true);
 
   /// Takes `/btw …` for a conversation beside this one: true when it was
   /// one. What follows, on this line or the next, is asked there with the
@@ -1151,6 +1166,35 @@ class _ChatScreenState extends State<ChatScreen>
     return (query) async => [...(await kernel(query)).map(fileSuggestion)];
   }
 
+  /// `@` suggestions for members of the current Antigravity native swarm.
+  List<Suggestion> _swarmMemberSuggestions() {
+    final swarm = _session.swarm;
+    if (swarm == null) return const [];
+    final group = swarm.title;
+    return [
+      for (final m in swarm.members)
+        if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+          Suggestion.member(
+            name: m.name,
+            detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+            group: group,
+          ),
+      Suggestion.member(name: 'all', group: group),
+    ];
+  }
+
+  /// Routes a direct message composed in a swarm worker's subagent view to the
+  /// conversation's coordinator prefixed with `@<workerName>`.
+  void _sendToSwarmWorker(String workerName, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final prefix = '@$workerName';
+    final payload = trimmed.toLowerCase().startsWith(prefix.toLowerCase())
+        ? trimmed
+        : '$prefix $trimmed';
+    _session.send(ComposerMessage(text: payload));
+  }
+
   @override
   Widget build(BuildContext context) {
     final links = widget.fileLinks;
@@ -1169,6 +1213,7 @@ class _ChatScreenState extends State<ChatScreen>
           child: ComposerVocabulary(
             commands: _commandSuggestions(),
             suggestFiles: _suggestFiles(root),
+            members: _session.swarm == null ? null : _swarmMemberSuggestions,
             sessions: widget.sessions,
             // The stashes, after the files (see docs/stash.md).
             stashes: switch (StashStore.current) {
@@ -1429,6 +1474,8 @@ class _ChatScreenState extends State<ChatScreen>
                         },
                         null => null,
                       },
+                      onQuote: _quote,
+                      onQuoteAside: _quoteAside,
                     ),
                   ),
                   // The start hint, before the first message.
@@ -1516,6 +1563,17 @@ class _ChatScreenState extends State<ChatScreen>
               // Claude Code being downloaded for this machine, or put on
               // a remote project's host.
               ClaudeInstallBanner(location: _session.kernelContext.cwd),
+              // Remote SSH Antigravity ACP setup (confirm install, progress,
+              // and inline headless OAuth sign-in).
+              RemoteAgySetupCard(
+                location: _session.kernelContext.cwd,
+                model: _session.models?.selected.id,
+                onReady: () {
+                  if (HealthBanner.shows(_session.health)) {
+                    _session.restart();
+                  }
+                },
+              ),
               // Windows: LangshenAgent Bash recommended to whoever runs commands
               // in neither it nor Git Bash, for a project on this machine.
               if (BaoBash.current case final bash?
@@ -1541,11 +1599,30 @@ class _ChatScreenState extends State<ChatScreen>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: start,
                 ),
-              // A subagent's conversation takes no messages.
+              // Regular subagents are read-only; swarm workers can be messaged
+              // directly via the conversation's coordinator (`@<worker>`).
               _BottomSwitcher(
-                child: _agentShown == null
-                    ? _buildDock()
-                    : const SizedBox.shrink(key: ValueKey('none')),
+                child: switch (_agentShown) {
+                  null => _buildDock(),
+                  final layer
+                      when ClaudeTranslator.isSwarmWorkerId(
+                        layer.feed.agent?.id,
+                      ) =>
+                    _SwarmWorkerComposer(
+                      key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
+                      workerName: layer.feed.agent!.id!.substring(
+                        ClaudeTranslator.swarmWorkerPrefix.length,
+                      ),
+                      canSend: _session.canSend,
+                      onSend: (text) => _sendToSwarmWorker(
+                        layer.feed.agent!.id!.substring(
+                          ClaudeTranslator.swarmWorkerPrefix.length,
+                        ),
+                        text,
+                      ),
+                    ),
+                  _ => const SizedBox.shrink(key: ValueKey('none')),
+                },
               ),
             ],
           ),
@@ -1613,6 +1690,8 @@ class _ChatScreenState extends State<ChatScreen>
             onOpenAgent: _openAgent,
             onSetGoal: _setGoal,
             onFindClosed: layer.backFocus.requestFocus,
+            onQuote: _quote,
+            onQuoteAside: _quoteAside,
           ),
         ),
       ],
@@ -2115,6 +2194,155 @@ class _SoftSlot extends StatelessWidget {
           ],
         ),
         child: _PanelSlot(key: ValueKey(child != null), child: child),
+      ),
+    );
+  }
+}
+
+/// Compact native reply composer docked at the bottom of a swarm worker's
+/// subagent view so the user can directly message/steer `@<workerName>`.
+class _SwarmWorkerComposer extends StatefulWidget {
+  const _SwarmWorkerComposer({
+    super.key,
+    required this.workerName,
+    required this.canSend,
+    required this.onSend,
+  });
+
+  final String workerName;
+  final bool canSend;
+  final ValueChanged<String> onSend;
+
+  @override
+  State<_SwarmWorkerComposer> createState() => _SwarmWorkerComposerState();
+}
+
+class _SwarmWorkerComposerState extends State<_SwarmWorkerComposer> {
+  final TextEditingController _controller = TextEditingController();
+  final FocusNode _focus = FocusNode();
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_onFocus);
+  }
+
+  void _onFocus() {
+    if (_focused != _focus.hasFocus) {
+      setState(() => _focused = _focus.hasFocus);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.removeListener(_onFocus);
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!widget.canSend) return;
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    widget.onSend(text);
+    _controller.clear();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final hint = zh
+        ? '给 @${widget.workerName} 发消息…'
+        : 'Message @${widget.workerName}…';
+    final hasText = _controller.text.trim().isNotEmpty;
+    final enabled = widget.canSend && hasText;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      decoration: BoxDecoration(
+        color: AppColors.bubbleFill,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.bubbleBorder(focused: _focused)),
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5, right: 6),
+            child: Text(
+              '@${widget.workerName}',
+              style: TextStyle(
+                color: AppColors.accent,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Focus(
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.enter &&
+                    !HardwareKeyboard.instance.isShiftPressed) {
+                  _submit();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: TextField(
+                controller: _controller,
+                focusNode: _focus,
+                enabled: widget.canSend,
+                minLines: 1,
+                maxLines: 5,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(color: AppColors.text, fontSize: 13.5),
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 5),
+                  border: InputBorder.none,
+                  hintText: hint,
+                  hintStyle: TextStyle(
+                    color: AppColors.textFaint,
+                    fontSize: 13.5,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 1),
+            child: MouseRegion(
+              cursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              child: GestureDetector(
+                onTap: enabled ? _submit : null,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: enabled
+                        ? AppColors.accent
+                        : AppColors.textFaint.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(
+                    Icons.arrow_upward_rounded,
+                    size: 16,
+                    color: enabled ? AppColors.code : AppColors.textFaint,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

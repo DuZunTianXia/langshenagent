@@ -8,6 +8,8 @@ import 'package:langshenagent/chat/chat_models.dart';
 import 'package:langshenagent/kernel/claude_code/claude_core_setting.dart';
 import 'package:langshenagent/kernel/claude_code/claude_environment.dart';
 import 'package:langshenagent/kernel/claude_code/claude_haiku.dart';
+import 'package:langshenagent/kernel/claude_code/claude_haiku_io.dart'
+    show claudeHaikuBuiltinOnly;
 import 'package:langshenagent/models/model_provider.dart';
 import 'package:langshenagent/models/model_providers.dart';
 import 'package:langshenagent/network/network_proxy_io.dart';
@@ -15,6 +17,42 @@ import 'package:langshenagent/network/proxy_settings.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test("on BaoCode's own core where Antigravity's is in it: the provider's, "
+      'one of its roles, or the model asked for', () {
+    ModelProviders providers(Map<String, Object?> roles) =>
+        ModelProviders.memory(
+          providers: [
+            ModelProvider.fromJson({
+              'id': 'ds',
+              'name': 'DeepSeek',
+              'protocol': 'anthropic',
+              'baseUrl': 'https://example.com',
+              'roles': roles,
+            })!,
+            ModelProvider.fromJson({
+              'id': 'ag',
+              'name': 'Antigravity',
+              'protocol': 'antigravity',
+            })!,
+          ],
+        );
+    Map<String, String> at(String id) => {
+      'ANTHROPIC_BASE_URL': 'http://127.0.0.1:4000/p/$id',
+    };
+    bool builtin(
+      Map<String, String>? env,
+      String? model, [
+      Map<String, Object?> roles = const {},
+    ]) => claudeHaikuBuiltinOnly(env, model, providers: providers(roles));
+
+    expect(builtin(at('ds'), 'deepseek-v4'), isFalse);
+    expect(builtin(null, null), isFalse);
+    expect(builtin(at('ag'), 'gemini-4-neon'), isTrue);
+    expect(builtin(at('ds'), 'x', {'haiku': '@ag/gemini-4-neon'}), isTrue);
+    expect(builtin(at('ds'), 'x', {'subagent': '@ag/gemini-4-neon'}), isTrue);
+    expect(builtin(null, '@ag/gemini-4-neon'), isTrue);
+  });
+
   test('a question alone goes on stdin, its answer one JSON result', () {
     final arguments = claudeHaikuArguments('Be brief.');
     expect(arguments, isNot(contains('--input-format')));
@@ -64,7 +102,7 @@ void main() {
   test('with tools, those alone, some turns, and the folders it may read', () {
     const tools = ClaudeHaikuTools(
       directory: '/work/app',
-      readable: ['/Users/me/LangshenAgent/Stash'],
+      readable: ['/Users/me/BaoCode/Stash'],
       maxTurns: 16,
     );
     final arguments = claudeHaikuArguments('Be brief.', tools: tools);
@@ -78,7 +116,7 @@ void main() {
     expect(arguments.join(' '), contains('--max-turns 16'));
     expect(tools.settings, {
       'permissions': {
-        'allow': ['Read(//Users/me/LangshenAgent/Stash/**)'],
+        'allow': ['Read(//Users/me/BaoCode/Stash/**)'],
       },
     });
     expect(const ClaudeHaikuTools().settings, isEmpty);
@@ -107,7 +145,7 @@ void main() {
     );
   });
 
-  group('on LangshenAgent\'s own core', () {
+  group('on BaoCode\'s own core', () {
     late FakeApi api;
     late Directory root;
     final previous = ModelProviders.current;
@@ -118,7 +156,7 @@ void main() {
       final overrides = HttpOverrides.current;
       HttpOverrides.global = null;
       addTearDown(() => HttpOverrides.global = overrides);
-      root = Directory.systemTemp.createTempSync('langshenagent-haiku-');
+      root = Directory.systemTemp.createTempSync('baocode-haiku-');
       api = await FakeApi.start(errands: (_) => Reply.text('Short answer'));
       // The machine's own setup: a key and a Haiku of its own.
       ClaudeEnvironment.use({
@@ -179,6 +217,10 @@ void main() {
       expect(await askClaudeHaiku('Be brief.', 'hi'), 'Short answer');
       expect(api.model.requests.map((r) => r.body['model']).toSet(), {'small'});
       expect(api.headers.map((h) => h['x-api-key']).toSet(), {'sk-up'});
+      // Auxiliary calls must not inject commit/PR attribution reminders (#765).
+      final payload = jsonEncode([for (final r in api.model.requests) r.body]);
+      expect(payload, isNot(contains('Co-Authored-By')));
+      expect(payload, isNot(contains('Generated with')));
     }, timeout: const Timeout(Duration(minutes: 1)));
   });
 }

@@ -7,6 +7,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
+import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
 import 'agent_step.dart';
 import 'copy_button.dart';
@@ -37,8 +39,9 @@ abstract final class LiveTurnStatsSetting {
   static Listenable? changes;
 }
 
-/// Under a finished turn: a button to copy its answer and one to fork the
-/// conversation from there, then, faint, how long the turn took, how fast
+/// Under a finished turn: a button to copy its answer, one to run it again
+/// (the last, stopped or failed) and one to fork the conversation from
+/// there, then, faint, how long the turn took, how fast
 /// the model wrote, what it cost and the tokens it used, as far as known.
 /// Out of the history's selection.
 ///
@@ -52,9 +55,11 @@ class TurnFooter extends StatelessWidget {
   const TurnFooter({
     super.key,
     this.answer,
+    this.onRetry,
     this.onFork,
     this.worked,
     this.usage,
+    this.cost,
     this.live,
     this.since,
   });
@@ -62,11 +67,19 @@ class TurnFooter extends StatelessWidget {
   /// What the copy button copies; no button when null.
   final String? answer;
 
+  /// Runs the turn again from its message, as sent (#1251): the last turn,
+  /// stopped or failed, perhaps on another model now; no button when null.
+  final VoidCallback? onRetry;
+
   /// Copies the conversation up to the end of this turn into a new one;
   /// no button when null.
   final VoidCallback? onFork;
   final Duration? worked;
   final TurnUsage? usage;
+
+  /// What this turn's kept calls cost at the current model prices
+  /// ([UsagePrices]). Takes precedence over [TurnUsage.costUsd] when present.
+  final UsageCost? cost;
 
   /// What the turn under way has written so far, and how fast.
   final TurnOutput? live;
@@ -90,16 +103,18 @@ class TurnFooter extends StatelessWidget {
     final l10n = context.l10n;
     final live = this.live;
     if (live == null) {
+      final onRetry = this.onRetry;
       final onFork = this.onFork;
       return _padded(
         _line([
-          if (answer != null || onFork != null)
+          if (answer != null || onRetry != null || onFork != null)
             Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 2,
               children: [
                 if (answer case final answer?)
                   CopyButton(text: answer, tooltip: l10n.turnCopy),
+                if (onRetry != null) _RetryButton(onTap: onRetry),
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],
             ),
@@ -129,9 +144,23 @@ class TurnFooter extends StatelessWidget {
     children: items,
   );
 
+  String? _costText() {
+    if (cost case final priced?) {
+      if (priced.text case final text?) return text;
+      // Calls were recorded for this turn but none are priced yet: avoid
+      // showing a misleading $0.00 from a CLI unfamiliar with the model.
+      if (usage?.costUsd case final usd? when usd > 0) {
+        return formatCost(usd);
+      }
+      return null;
+    }
+    if (usage?.costUsd case final usd?) return formatCost(usd);
+    return null;
+  }
+
   List<Widget> _stats(AppLocalizations l10n) {
     final speed = usage?.tokensPerSecond;
-    final cost = usage?.costUsd;
+    final costText = _costText();
     final tokens = usage?.totalTokens;
     return [
       if (worked case final worked?)
@@ -146,7 +175,7 @@ class TurnFooter extends StatelessWidget {
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedHint,
         ),
-      if (cost != null) _Stat(text: formatCost(cost), hint: l10n.turnCostHint),
+      if (costText != null) _Stat(text: costText, hint: l10n.turnCostHint),
       if (tokens != null && tokens > 0)
         _Stat(
           text: l10n.turnTokens(AgentStep.formatTokens(tokens, decimals: 2)),
@@ -212,6 +241,7 @@ class _LiveStatsState extends State<_LiveStats> {
     final l10n = context.l10n;
     final output = widget.output;
     final speed = output.tokensPerSecond;
+    final estimated = speed == null ? output.estimatedTokensPerSecond : null;
     final since = widget.since;
     final tokens = output.tokens;
     return TurnFooter._line([
@@ -230,6 +260,13 @@ class _LiveStatsState extends State<_LiveStats> {
           icon: _zapIcon,
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedLiveHint,
+          live: true,
+        )
+      else if (estimated != null)
+        _Stat(
+          icon: _zapIcon,
+          text: l10n.turnSpeed('~${estimated.toStringAsFixed(1)}'),
+          hint: l10n.turnSpeedEstimatedHint,
           live: true,
         ),
       if (tokens > 0)
@@ -276,6 +313,39 @@ class _ForkButton extends StatelessWidget {
                 hovered ? AppColors.text : AppColors.textFaint,
                 BlendMode.srcIn,
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A faint icon beside the copy button, as the fork's: runs the turn again.
+class _RetryButton extends StatelessWidget {
+  const _RetryButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return IdeHover(
+      message: context.l10n.turnRetry,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: hovered ? AppColors.hover : null,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Icon(
+              Codicons.refresh,
+              size: 13,
+              color: hovered ? AppColors.text : AppColors.textFaint,
             ),
           ),
         ),

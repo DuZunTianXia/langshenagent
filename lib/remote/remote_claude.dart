@@ -18,11 +18,15 @@ import '../kernel/claude_code/claude_code_transport.dart';
 import '../kernel/claude_code/claude_core_setting.dart';
 import '../kernel/claude_code/claude_haiku.dart';
 import '../kernel/claude_code/claude_storage_io.dart';
+import '../kernel/antigravity/agy_transport.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
 import '../models/launch_environment.dart';
+import 'remote_agy.dart';
 import 'remote_claude_install.dart';
 import 'remote_location.dart';
+import 'remote_proxy.dart';
+import 'remote_skills.dart';
 import 'ssh_host.dart';
 import 'port_forwards.dart';
 
@@ -33,10 +37,13 @@ const remoteClaudeInstallCommand =
 
 /// Claude Code where [launch]'s project is: on its host for a remote one.
 /// LangshenAgent's own core only on an upstream's model ([ClaudeLaunch.env]):
-/// never on what the machine's Claude Code setup names.
+/// never on what the machine's Claude Code setup names; always on one
+/// only it runs on ([ClaudeLaunch.builtinCore]).
 Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   final host = RemoteLocation.hostOf(launch.cwd);
   if (host == null) {
+    if (launch.agy) return startAgy(launch);
+    if (launch.builtinCore && launch.env != null) return startDartCore(launch);
     // On this machine: LangshenAgent's own core, unless the CLI is picked.
     return switch (ClaudeCore.current()) {
       ClaudeCore.builtin when launch.env == null => throw const ClaudeNoModel(
@@ -62,13 +69,16 @@ SshCore remoteCoreOf(String host) =>
 /// one, the CLI where the host has it. Where the CLI is picked and the
 /// host has none, it is installed there when [install], as VS Code's
 /// extension sets itself up; automatic installs nothing: without the CLI
-/// there nor an upstream, a model is asked for.
+/// there nor an upstream, a model is asked for. [builtin]: BaoCode's own
+/// core whatever is picked, on an upstream only it runs on.
 Future<RemoteProcess> startRemoteCore(
   SshHost host, {
   required bool model,
+  bool builtin = false,
   bool install = true,
   required Future<RemoteProcess> Function(String? core) start,
 }) async {
+  if (builtin && model) return start('builtin');
   Future<RemoteProcess> cli() async {
     try {
       return await start(null);
@@ -288,7 +298,10 @@ Future<String> askRemoteHaiku(
       start: (core) => client.startClaude(
         cwd: client.hello?.home ?? '/',
         arguments: claudeHaikuArguments(system, model: model),
-        settings: remoteEnv == null ? null : {'env': remoteEnv},
+        settings: {
+          'attribution': const {'commit': '', 'pr': ''},
+          'env': ?remoteEnv,
+        },
         cleared: [if (remoteEnv != null) ...ClaudeModelVariables.inherited],
         core: core,
       ),
@@ -374,13 +387,75 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
   ) async {
     final client = await _clientOf(host);
     final cwd = RemoteLocation.pathOf(launch.cwd);
+    if (launch.agy) {
+      final skillsRoot = await RemoteSkills.stageFor(client);
+      final started = launch.copyWith(cwd: cwd, skillsDirectory: skillsRoot);
+      Map<String, String> proxyEnv;
+      try {
+        proxyEnv = await remoteProxyEnvironment(client);
+      } on Object {
+        proxyEnv = const {};
+      }
+      final forwarded = await PortForwards.instance.remoteEnvironment(
+        host.host,
+      );
+      final agyEnv = {
+        ...ClaudeLaunch.environment,
+        ...proxyEnv,
+        ...forwarded,
+      };
+      try {
+        final process = await client.startClaude(
+          cwd: cwd,
+          arguments: started.hasSecrets
+              ? started.argumentsWithoutSettings
+              : started.arguments,
+          settings: started.hasSecrets ? started.settings : null,
+          environment: agyEnv,
+          core: 'agy',
+        );
+        return RemoteClaudeTransport._(process);
+      } on AgyUnavailable catch (error) {
+        final hostName = RemoteLocation.hostName(host.host);
+        if (error.notInstalled) {
+          RemoteAgySetups.instance.of(host.host).markNeedsInstall();
+          throw ClaudeUnavailable(
+            'Antigravity is not installed on $hostName',
+            detail: 'Confirm installation in the card above the input box.',
+          );
+        }
+        if (error.signIn) {
+          RemoteAgySetups.instance.of(host.host).markNeedsSignIn();
+          throw ClaudeUnavailable(
+            'Sign in to Antigravity on $hostName',
+            detail: 'Complete sign-in in the card above the input box.',
+          );
+        }
+        throw ClaudeUnavailable(
+          '${error.message} (on $hostName)',
+          detail: error.detail,
+        );
+      } on IdeFileNotFoundException {
+        throw ClaudeFolderGone(cwd);
+      } on RpcClosed {
+        throw ClaudeUnavailable(
+          'The connection to ${RemoteLocation.hostName(host.host)} was lost',
+        );
+      }
+    }
     final env = await remoteModelEnvironment(client, launch.env);
-    final started = launch.copyWith(cwd: cwd, env: env);
+    final skillsRoot = await RemoteSkills.stageFor(client);
+    final started = launch.copyWith(
+      cwd: cwd,
+      env: env,
+      skillsDirectory: skillsRoot,
+    );
     final forwarded = await PortForwards.instance.remoteEnvironment(host.host);
     try {
       final process = await startRemoteCore(
         host,
         model: env != null,
+        builtin: launch.builtinCore,
         start: (core) => client.startClaude(
           cwd: cwd,
           // A key in its flag settings: written to a file there instead.

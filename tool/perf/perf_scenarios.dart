@@ -10,8 +10,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
+import 'package:bao_markdown/bao_markdown.dart' show MarkdownEditor;
 import 'package:langshenagent/chat/chat_history_view.dart';
 import 'package:langshenagent/chat/chat_session.dart';
+import 'package:langshenagent/chat/composer/composer.dart';
 import 'package:langshenagent/chat/edit_detail.dart';
 import 'package:langshenagent/chat/widgets/step_header.dart' show StepBody;
 import 'package:langshenagent/ide/ide_editor.dart';
@@ -123,7 +125,7 @@ class PerfContext {
   static ui.PointerDataPacketCallback? desktopPointers;
 
   static void log(String message) =>
-      stderr.writeln('LANGSHENAGENT_PERF_LOG $message');
+      stderr.writeln('BAOCODE_PERF_LOG $message');
 
   /// Measures [body] as the phase [name].
   Future<void> phase(
@@ -814,17 +816,17 @@ export const rateLimiter = (options: RateLimitOptions): MiddlewareHandler => {
   ),
   PerfScenario(
     'real.history',
-    'A real session, a Claude Code transcript (LANGSHENAGENT_PERF_TRANSCRIPT; '
-        'LANGSHENAGENT_PERF_TRANSCRIPT_TURNS, its first turns only), loaded turn '
+    'A real session, a Claude Code transcript (BAOCODE_PERF_TRANSCRIPT; '
+        'BAOCODE_PERF_TRANSCRIPT_TURNS, its first turns only), loaded turn '
         'by turn, the wheel spun through it, an answer streamed below it.',
     (c) async {
-      final path = Platform.environment['LANGSHENAGENT_PERF_TRANSCRIPT'];
-      c.check(path != null, 'LANGSHENAGENT_PERF_TRANSCRIPT names a transcript');
+      final path = Platform.environment['BAOCODE_PERF_TRANSCRIPT'];
+      c.check(path != null, 'BAOCODE_PERF_TRANSCRIPT names a transcript');
       if (path == null) return;
       final turns = readTranscript(
         path,
         limit: int.tryParse(
-          Platform.environment['LANGSHENAGENT_PERF_TRANSCRIPT_TURNS'] ?? '',
+          Platform.environment['BAOCODE_PERF_TRANSCRIPT_TURNS'] ?? '',
         ),
       );
       await c.settle();
@@ -837,6 +839,31 @@ export const rateLimiter = (options: RateLimitOptions): MiddlewareHandler => {
         r.extra.addAll(treeCounts());
       });
       PerfContext.log('after load: ${treeCounts()}');
+      // The chat's input typed into below the whole history.
+      Element? editor;
+      void visit(Element element) {
+        if (editor != null) return;
+        if (element.widget is MarkdownEditor) {
+          editor = element;
+          return;
+        }
+        element.visitChildren(visit);
+      }
+
+      c.find<ChatComposer>()?.visitChildren(visit);
+      c.check(editor != null, 'the chat has an input');
+      if (editor case final input?) {
+        await c.input.click(c.rectOf(input).center);
+        await c.settle();
+        c.check(c.input.canType, 'a click puts the caret in the input');
+        await c.phase('typing', (r) async {
+          await c.input.type(
+            c.content.paragraph().replaceAll('\n', ' '),
+            every: const Duration(milliseconds: 80),
+          );
+          await c.settle(const Duration(milliseconds: 150));
+        });
+      }
       final at = c.chatCenter;
       await c.phase('spin', (r) async {
         await c.input.spin(

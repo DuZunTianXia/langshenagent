@@ -15,6 +15,7 @@ import '../bots/bots.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_files.dart' show fileReferenceText;
+import '../chat/composer/composer_images.dart' show compactImage;
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
@@ -31,6 +32,7 @@ import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show UpstreamException;
 import '../models/model_runtime_io.dart' show listUpstreamModels;
 import '../models/upstream.dart' show RemoteModel;
+import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
 import '../usage/usage_prices.dart';
@@ -96,6 +98,8 @@ class WorkspaceBridge {
     this.quota,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
+    this.acks = false,
+    this.maxInFlight = 2,
   });
 
   final Workspace workspace;
@@ -142,6 +146,14 @@ class WorkspaceBridge {
   /// How often a watched task's output is looked at.
   final Duration outputEvery;
 
+  /// Whether the phone acknowledges [LinkEvents.session] updates
+  /// ([LinkEvents.ack]), letting the desktop cap in-flight updates.
+  final bool acks;
+
+  /// Unacknowledged session updates allowed in flight per followed session
+  /// when [acks] is enabled.
+  final int maxInFlight;
+
   /// How many agents the phone gets listed, the most recent first.
   static const maxSessions = 300;
 
@@ -152,8 +164,11 @@ class WorkspaceBridge {
 
   /// Task outputs the phone watches, by session and task.
   final Map<String, OutputWatch> _watches = {};
+  StreamSubscription<LinkEvent>? _events;
   Timer? _stateTimer;
   String? _stateSent;
+  bool _stateSending = false;
+  bool _stateDirty = false;
   bool _disposed = false;
 
   /// Starts telling the phone of changes; what it asks goes to [handle].
@@ -161,7 +176,15 @@ class WorkspaceBridge {
     workspace.addListener(_stateChanged);
     bots?.addListener(_stateChanged);
     bots?.groups.addListener(_groupsChanged);
+    _events = peer.events.listen(_event);
     unawaited(peer.done.then((_) => dispose()));
+  }
+
+  void _event(LinkEvent event) {
+    if (_disposed || event.name != LinkEvents.ack) return;
+    if (event.data case {'session': final String id, 'seq': final int seq}) {
+      _follows[id]?.ack(seq);
+    }
   }
 
   void dispose() {
@@ -170,6 +193,8 @@ class WorkspaceBridge {
     workspace.removeListener(_stateChanged);
     bots?.removeListener(_stateChanged);
     bots?.groups.removeListener(_groupsChanged);
+    unawaited(_events?.cancel());
+    _events = null;
     _stateTimer?.cancel();
     for (final follow in _follows.values) {
       follow.dispose();
@@ -209,6 +234,15 @@ class WorkspaceBridge {
 
   static String idOf(AgentThread thread) =>
       _ids[thread] ??= thread.id ?? 'new-$_run-${_nextId++}';
+
+  /// [thread]'s session's own id, when the phones know it by another
+  /// ([idOf]: given before it had a session, and kept for the run). That
+  /// is what the agents' tools call it ([SessionTools.idOf]), and so what
+  /// a bot writes in a card of its chat: the phone takes either.
+  static String? _aliasOf(AgentThread thread) => switch (thread.id) {
+    final id? when id != idOf(thread) => id,
+    _ => null,
+  };
 
   /// A conversation's id ([SessionTools.idOf]: its session's, kept across
   /// runs) as the phones know it ([idOf]): a new agent's, given here, until
@@ -301,6 +335,7 @@ class WorkspaceBridge {
         for (final thread in threads.take(maxSessions))
           SessionSummary(
             id: idOf(thread),
+            alias: _aliasOf(thread),
             project: thread.project.path,
             title: thread.localizedTitle(l10n),
             updatedAt: thread.updatedAt,
@@ -444,16 +479,32 @@ class WorkspaceBridge {
   void _stateChanged() {
     if (_disposed) return;
     _refollow();
+    if (_stateSending) {
+      _stateDirty = true;
+      return;
+    }
     if (_stateTimer != null) return;
-    _stateTimer = Timer(throttle, () {
-      _stateTimer = null;
-      if (_disposed) return;
-      final json = state().toJson();
-      final text = jsonEncode(json);
-      if (text == _stateSent) return;
-      _stateSent = text;
-      peer.emit(LinkEvents.state, json);
-    });
+    _stateTimer = Timer(throttle, _sendState);
+  }
+
+  void _sendState() {
+    _stateTimer = null;
+    if (_disposed || _stateSending) return;
+    final json = state().toJson();
+    final text = jsonEncode(json);
+    if (text == _stateSent) return;
+    _stateSent = text;
+    _stateSending = true;
+    _stateDirty = false;
+    unawaited(
+      peer.emit(LinkEvents.state, json).whenComplete(() {
+        _stateSending = false;
+        if (_stateDirty && !_disposed) {
+          _stateDirty = false;
+          _stateChanged();
+        }
+      }),
+    );
   }
 
   /// Follows anew the agents whose conversation was opened again (see
@@ -491,6 +542,7 @@ class WorkspaceBridge {
   Future<Object?> _send(Map<String, Object?> params) async {
     final text = (params['text'] as String? ?? '').trim();
     if (text.isEmpty && _images(params['images']).isEmpty) return null;
+    final images = await _compacted(params['images']);
     final AgentThread thread;
     var notes = const <String>[];
     if (params['bot'] case final Object id) {
@@ -515,13 +567,13 @@ class WorkspaceBridge {
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
-    session.send(
-      _message(thread, params),
+    final turnId = session.send(
+      _message(thread, params, images),
       now: params['now'] == true,
       from: _from(thread),
       notes: notes,
     );
-    return {'session': idOf(thread)};
+    return {'session': idOf(thread), 'turn': ?turnId};
   }
 
   Future<Object?> handle(String method, Map<String, Object?> params) async {
@@ -546,6 +598,8 @@ class WorkspaceBridge {
           pathOf: (full) => _phonePath(thread.project, full),
           sessionOf: _phoneSession,
           quota: quota,
+          acks: acks,
+          maxInFlight: maxInFlight,
         );
         return follow.start(
           have: [
@@ -592,7 +646,8 @@ class WorkspaceBridge {
       case LinkMethods.edit:
         final thread = _thread(params['session']);
         final index = _messageAt(thread, params);
-        final message = _message(thread, params);
+        final images = await _compacted(params['images']);
+        final message = _message(thread, params, images);
         if (message.isEmpty) return null;
         thread.session.editMessage(
           index,
@@ -637,7 +692,7 @@ class WorkspaceBridge {
                 'No such queued message',
               );
             }
-            session.cancelQueued(id);
+            await session.cancelQueued(id);
           case 'sendNow':
             if (!waiting()) {
               throw const LinkRemoteException(
@@ -666,6 +721,30 @@ class WorkspaceBridge {
           default:
             throw const LinkRemoteException('bad', 'Not a queue action');
         }
+        return null;
+      case LinkMethods.cancelQueued:
+        final session = _thread(params['session']).session;
+        final id = params['id'];
+        if (id is! String) {
+          throw const LinkRemoteException('bad', 'No queued message id');
+        }
+        return {'cancelled': await session.cancelQueued(id)};
+      case LinkMethods.sendQueuedNow:
+        final session = _thread(params['session']).session;
+        final id = params['id'];
+        if (id is! String) {
+          throw const LinkRemoteException('bad', 'No queued message id');
+        }
+        session.sendQueuedNow(id);
+        return null;
+      case LinkMethods.moveQueued:
+        final session = _thread(params['session']).session;
+        final id = params['id'];
+        final index = params['index'];
+        if (id is! String || index is! int) {
+          throw const LinkRemoteException('bad', 'Bad queued move');
+        }
+        session.moveQueued(id, index);
         return null;
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
@@ -821,9 +900,12 @@ class WorkspaceBridge {
         return _download(
           _filesProject(params),
           params['path'] as String? ?? '',
+          pieces: params['pieces'] == true,
         );
       case LinkMethods.upload:
         return _upload(_filesProject(params), params);
+      case LinkMethods.uploadPieces:
+        return _uploadPieces(_filesProject(params), params);
       case LinkMethods.extensions:
         return {
           'items': [for (final item in await _extensions()) item.toJson()],
@@ -949,19 +1031,29 @@ class WorkspaceBridge {
         if (key != null) {
           if (_taken[key] case final taken?) return taken;
         }
-        final answer = Future<Object?>.value({
-          'seq': _groups().send(
-            group.id,
-            text: text,
-            images: images,
-            ref: (params['ref'] as num?)?.toInt(),
-          ),
-        });
-        if (key != null) {
-          _taken[key] = answer;
-          if (_taken.length > _takenKept) _taken.remove(_taken.keys.first);
+        // Kept before its pictures are made smaller: one sent again
+        // meanwhile is answered as it, not taken twice.
+        final answer = () async {
+          final compacted = await Future.wait(images.map(compactImage));
+          return <String, Object?>{
+            'seq': _groups().send(
+              group.id,
+              text: text,
+              images: compacted,
+              ref: (params['ref'] as num?)?.toInt(),
+            ),
+          };
+        }();
+        if (key == null) return answer;
+        _taken[key] = answer;
+        if (_taken.length > _takenKept) _taken.remove(_taken.keys.first);
+        try {
+          return await answer;
+        } on Object {
+          // Not taken: it may be sent again.
+          _taken.remove(key);
+          rethrow;
         }
-        return answer;
       case LinkMethods.groupImage:
         final image = _groups().image(
           _group(params['group']).id,
@@ -1430,9 +1522,12 @@ class WorkspaceBridge {
   /// composer would send it to [thread]: its files named by their paths as
   /// the agent finds them, its pictures numbered on from the
   /// conversation's and named in the text.
-  ComposerMessage _message(AgentThread thread, Map<String, Object?> params) {
+  ComposerMessage _message(
+    AgentThread thread,
+    Map<String, Object?> params,
+    List<ImageAttachment> images,
+  ) {
     var text = (params['text'] as String? ?? '').trim();
-    final images = _images(params['images']);
     final named = [
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
@@ -1508,11 +1603,25 @@ class WorkspaceBridge {
   }
 
   /// A file of [project], or any of its machine, as it is: for the phone
-  /// to open in an app of its own.
-  Future<Map<String, Object?>> _download(Project project, String path) async {
+  /// to open in an app of its own. In [pieces], of any size; else whole,
+  /// for a phone before them.
+  Future<Object?> _download(
+    Project project,
+    String path, {
+    bool pieces = false,
+  }) async {
     await _reach(project);
     final (:files, paths: _) = _filesOf(project);
     for (final full in _candidates(project, path)) {
+      if (pieces) {
+        final ({int size, Stream<Uint8List> bytes}) read;
+        try {
+          read = await readPiecesThrough(files, full, length: LinkLimits.piece);
+        } on Object {
+          continue; // Not there: the next place it may be.
+        }
+        return LinkPieces(read.size, read.bytes);
+      }
       final Uint8List bytes;
       try {
         bytes = await readBytesThrough(files, full);
@@ -1543,6 +1652,31 @@ class WorkspaceBridge {
     if (bytes.length > LinkLimits.upload) {
       return {'tooLarge': true, 'size': bytes.length};
     }
+    final (:files, :path) = await _uploadPath(project, params['name']);
+    await files.writeBytes(path, bytes);
+    return {'path': path};
+  }
+
+  /// [_upload], the file's bytes in pieces after the request
+  /// ([LinkMethods.uploadPieces]): of any size, written as they come.
+  Future<Map<String, Object?>> _uploadPieces(
+    Project project,
+    Map<String, Object?> params,
+  ) async {
+    final pieces =
+        LinkPeer.piecesOf(params) ??
+        (throw const LinkRemoteException('bad', 'No pieces'));
+    final (:files, :path) = await _uploadPath(project, params['name']);
+    await writePiecesThrough(files, path, pieces.bytes);
+    return {'path': path};
+  }
+
+  /// Where a file the phone sends, [name], goes for [project]'s agent
+  /// ([uploadsOf]): in a folder of its own, so that it keeps its name.
+  Future<({IdeFileService files, String path})> _uploadPath(
+    Project project,
+    Object? name,
+  ) async {
     await _reach(project);
     final (:files, :paths) = _filesOf(project);
     final folder = uploadsOf(project, files);
@@ -1560,9 +1694,7 @@ class WorkspaceBridge {
         // Made before.
       }
     }
-    final path = paths.join(into, uploadName(params['name']));
-    await files.writeBytes(path, bytes);
-    return {'path': path};
+    return (files: files, path: paths.join(into, uploadName(name)));
   }
 
   /// [name], the phone's for a file it sends, as one to keep it by on any
@@ -1603,6 +1735,11 @@ class WorkspaceBridge {
     }
     throw const LinkRemoteException('bad', 'Not a picture, or too large');
   }
+
+  /// [json]'s pictures ([_images]), an opaque PNG (a phone's screenshot,
+  /// which its picker keeps PNG) as JPEG ([compactImage]).
+  static Future<List<ImageAttachment>> _compacted(Object? json) =>
+      Future.wait(_images(json).map(compactImage));
 
   static ImageAttachment? _image(String data, String type, String? name) {
     try {
@@ -1651,6 +1788,7 @@ class WorkspaceBridge {
   /// user's own, and opens what they would here. Null for one not full.
   String? _anywhere(Project project, String path) {
     final paths = _filesOf(project).paths;
+    path = nativePath(path, paths);
     return paths.isAbsolute(path) ? paths.normalize(path) : null;
   }
 
@@ -2107,7 +2245,9 @@ class WorkspaceBridge {
     final paths = params['paths'];
     if (paths is! List) return null;
     return {
-      for (final path in paths.whereType<String>())
+      for (final path in paths.whereType<String>().map(
+        (path) => nativePath(path, session.paths),
+      ))
         session.paths.isAbsolute(path) || session.root == null
             ? path
             : session.paths.join(session.root!, path),
@@ -2148,12 +2288,16 @@ class _Follow {
     required this.sessionOf,
     this.window,
     this.quota,
+    this.acks = false,
+    this.maxInFlight = 2,
   });
 
   final String id;
   final ChatSession session;
   final LinkPeer peer;
   final Duration throttle;
+  final bool acks;
+  final int maxInFlight;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
@@ -2165,6 +2309,8 @@ class _Follow {
     sessionOf: sessionOf,
     window: window,
     quota: quota,
+    acks: acks,
+    maxInFlight: maxInFlight,
   );
 
   /// How many of the last items the phone follows at first, if it pages
@@ -2206,7 +2352,14 @@ class _Follow {
   List<String> _sentJson = const [];
   String? _restSent;
   Timer? _timer;
+  int _seq = 0;
+  int _acked = 0;
+  bool _sending = false;
+  bool _dirty = false;
+  DateTime? _lastSent;
   bool _disposed = false;
+
+  bool get _paused => _sending || (acks && _seq - _acked >= maxInFlight);
 
   /// Slims what follows the first update against what was sent (see
   /// [LinkSessionWire]).
@@ -2251,9 +2404,14 @@ class _Follow {
   ({int from, int same})? _had(List<String> have) {
     if (have.isEmpty) return null;
     final total = session.itemCount;
-    // Looked for among the last items: as many as the phone has and as
-    // came since, and a window more.
-    final lowest = math.max(0, total - have.length - (window ?? 0) - 200);
+    final cap = window;
+    // With a window, only reuse `have` when the new items since what the
+    // phone had fit within one window; a bigger gap snaps to the latest
+    // window instead of sending hundreds of stale items at once.
+    final lowest = math.max(
+      0,
+      cap != null ? total - have.length - cap : total - have.length - 200,
+    );
     final digests = <int, String>{};
     String digestAt(int i) =>
         digests[i] ??= linkDigest(_encode(session.itemAt(i)));
@@ -2269,22 +2427,74 @@ class _Follow {
       if (best == null || same > best.same) best = (from: from, same: same);
       if (same == have.length) break;
     }
+    if (best != null && cap != null && total - (best.from + best.same) > cap) {
+      return null;
+    }
     return best;
   }
 
   void _changed() {
-    if (_disposed || _timer != null) return;
-    _timer = Timer(throttle, () {
-      _timer = null;
-      if (_disposed) return;
-      final update = _update();
-      if (update == null) return;
-      final full = update.start == 0 && _wasFull;
-      peer.emit(
-        LinkEvents.session,
-        _slimmer.encode(update, full: full, before: full ? null : _before),
-      );
-    });
+    if (_disposed) return;
+    if (_paused) {
+      _dirty = true;
+      return;
+    }
+    if (_timer != null) return;
+    _schedule();
+  }
+
+  void _schedule() {
+    if (_disposed || _paused || _timer != null) return;
+    final remaining = switch (_lastSent) {
+      final at? => throttle - DateTime.now().difference(at),
+      null => throttle,
+    };
+    _timer = Timer(
+      remaining > Duration.zero ? remaining : Duration.zero,
+      _flush,
+    );
+  }
+
+  void _flush() {
+    _timer = null;
+    if (_disposed) return;
+    if (_paused) {
+      _dirty = true;
+      return;
+    }
+    final update = _update();
+    if (update == null) {
+      _dirty = false;
+      return;
+    }
+    final full = update.start == 0 && _wasFull;
+    final wire = _slimmer.encode(
+      update,
+      full: full,
+      before: full ? null : _before,
+    );
+    if (acks) wire['seq'] = ++_seq;
+    _sending = true;
+    _dirty = false;
+    _lastSent = DateTime.now();
+    unawaited(
+      peer.emit(LinkEvents.session, wire).whenComplete(() {
+        _sending = false;
+        if (_dirty && !_disposed && !_paused) {
+          _dirty = false;
+          _schedule();
+        }
+      }),
+    );
+  }
+
+  void ack(int seq) {
+    if (_disposed || seq <= _acked || seq > _seq) return;
+    _acked = seq;
+    if (_dirty && !_paused) {
+      _dirty = false;
+      _schedule();
+    }
   }
 
   /// The last [_update] was a whole one (rewound before the window).
@@ -2328,6 +2538,12 @@ class _Follow {
     final goal = _goal(session.goal);
     final context = _context(session.context);
     final quota = this.quota?.of(session);
+    final queued = session.canQueue
+        ? [
+            for (final (id, item) in session.queued)
+              {'id': id, 'item': _encode(item)},
+          ]
+        : null;
     final restText = jsonEncode([
       earlier,
       goal,
@@ -2338,8 +2554,7 @@ class _Follow {
       changes,
       [for (final task in tasks) task.toJson()],
       quota,
-      // The queue as sent: each waiting message's id and item.
-      [for (final (id, item) in session.queued) (id, _encode(item))],
+      queued,
     ]);
     if (!full &&
         start == count &&
@@ -2374,10 +2589,7 @@ class _Follow {
       goal: goal,
       context: context,
       quota: quota,
-      queued: [
-        for (final (id, item) in session.queued)
-          {'id': id, 'item': _encode(item)},
-      ],
+      queued: queued,
     );
   }
 

@@ -59,6 +59,7 @@ import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_environment.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
+import 'kernel/claude_code/forked_runs.dart';
 import 'kernel/claude_code/process_transport.dart';
 import 'kernel/claude_code/turn_stats_stub.dart'
     if (dart.library.io) 'kernel/claude_code/turn_stats_io.dart'
@@ -90,12 +91,14 @@ import 'platform/native_md_clipboard.dart';
 import 'platform/app_binding.dart';
 import 'platform/app_platform.dart';
 import 'platform/data_dir.dart';
+import 'platform/held_keys.dart';
 import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
@@ -125,6 +128,7 @@ import 'telemetry/telemetry_service.dart';
 import 'telemetry/telemetry_store.dart';
 import 'theme/app_theme.dart';
 import 'theme/code_font.dart';
+import 'theme/linux_code_fonts.dart';
 import 'theme/pixel_snapped_text_scaler.dart';
 import 'theme/ui_zoom.dart';
 import 'theme/window_blur.dart';
@@ -149,6 +153,7 @@ import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
+import 'workspace/welcome.dart';
 import 'workspace/workspace.dart';
 
 Future<void> main(List<String> arguments) async {
@@ -210,6 +215,7 @@ Future<void> main(List<String> arguments) async {
       (key) => files.settings[key],
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
+    await LinuxCodeFonts.start();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -243,6 +249,8 @@ Future<void> main(List<String> arguments) async {
     titler: claudeAgentTitle,
     l10n: () =>
         lookupAppLocalizations(locale.locale ?? AppLocale.systemLocale()),
+    // A new user: ~/BaoCode, and the demo conversation there.
+    welcome: kIsWeb ? null : Welcome.io(),
   )..load();
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
@@ -273,6 +281,11 @@ Future<void> main(List<String> arguments) async {
               (locale.locale ?? AppLocale.systemLocale()).languageCode == 'zh',
         );
   unawaited(bots?.start());
+  // What a key's and a frame's work grows with, for their slow lines.
+  FrameWatch.counts[workspace] = () =>
+      '${workspace.threads.length} agents, '
+      '${workspace.projects.length} projects, '
+      '${bots?.bots.length ?? 0} bots';
   final link = kIsWeb
       ? null
       : LinkHost(
@@ -387,6 +400,9 @@ Future<void> main(List<String> arguments) async {
         .layoutAtLaunch(workspace.layout);
   }
   WindowControls.trackActiveView();
+  // The modifiers held as the system has them, not one the app missed
+  // going up.
+  if (WindowControls.isDesktop) HeldKeys.start();
   // What an editor copies, its tags and all, on the clipboard itself.
   if (WindowControls.isDesktop) {
     MdClipboard.instance = const NativeMdClipboard();
@@ -561,6 +577,11 @@ void followSettingsFiles(SettingsFiles files) {
   // agent starts.
   ClaudePathSetting.current = () =>
       ClaudePathSetting.parse(files.settings[ClaudePathSetting.settingKey]);
+  // Settings → SSH Servers: whether local user-level skills are projected to
+  // remote kernels on SSH/WSL hosts.
+  RemoteSkillsSetting.current = () => RemoteSkillsSetting.enabled(
+    files.settings[RemoteSkillsSetting.settingKey],
+  );
   // Settings → General → Claude Code: the core sessions run on (LangshenAgent's
   // own, or the CLI), read as each agent starts. Unset, the CLI where it
   // is installed (looked for on the app's PATH, then the shell's), else
@@ -570,6 +591,10 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCore.current = () =>
       ClaudeCore.parse(files.settings[ClaudeCore.settingKey]);
   ClaudeCore.changes = files.settings;
+  CoreSystemPrompt.current = () => CoreSystemPrompt.parse(
+    files.settings[CoreSystemPrompt.modeKey],
+    files.settings[CoreSystemPrompt.textKey],
+  );
   // Settings → Models: the upstreams, kept in settings.json.
   ModelProviders.current = ModelProviders.settings(files.settings);
   // The upstream that follows magpie: its models got again as it starts,
@@ -585,6 +610,9 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.turnStats = turnStatsIn(
     p.join(DataDirectory.current.path, 'turn-stats'),
   );
+  // A skill run from a slash command, read as it goes from what the CLI
+  // writes of it (it sends nothing of it until done).
+  ClaudeCodeKernel.forkedRuns = forkedRunsHere();
   // The calls to custom upstreams (Settings → Usage, the side panel's
   // Usage page): in the data folder, a file a day, kept as long as the
   // user says.
@@ -676,6 +704,9 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // settings.json's git.autofetchInterval: seconds between background
+  // fetches of the current branch's remote (180 s by default, 0 for off).
+  GitAutoFetchSetting.follow(files.settings);
 }
 
 /// The app's updates (lib/update/): looked for as settings.json's
@@ -871,6 +902,7 @@ class _LangshenAgentAppState extends State<LangshenAgentApp>
   /// windows' blur, which every surface over it is tinted for.
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
+    LinuxCodeFonts.resolved,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
@@ -910,6 +942,8 @@ class _LangshenAgentAppState extends State<LangshenAgentApp>
         appEvent('app', 'quit cancelled: the update would not start');
         return AppExitResponse.cancel;
       }
+      // What is queued behind the turns stopped, back in the composers.
+      await _workspace.keepQueued();
       // Each of these is bounded: one stuck (a dead connection that never
       // answers its close) must not keep the app, and the update waiting on
       // it, forever.
@@ -1084,39 +1118,42 @@ class _LangshenAgentAppState extends State<LangshenAgentApp>
       theme: buildAppTheme(),
       themeAnimationDuration: Duration.zero,
       scrollBehavior: const BaoScrollBehavior(),
-      builder: (context, child) => ValueListenableBuilder<int>(
-        valueListenable: CodeFont.uiScale,
-        builder: (context, percent, scaled) {
-          // The whole window is zoomed, not its text alone: its fixed heights,
-          // icons and gaps grow with the text they hold.
-          final zoom = percent / 100;
-          final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
-          // The traffic lights in the middle of the title bar, as it grows.
-          WindowControls.setTitleBarDrop(
-            (AppMetrics.titleBarHeight * zoom -
-                    AppMetrics.nativeTitleBarHeight) /
-                2,
-            viewId: window.viewId,
-          );
-          // Windows blurs glyphs drawn at a fractional pixel size.
-          TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
-              ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
-              : scaler;
-          final system = media.textScaler;
-          return SystemTextScale(
-            // A terminal at a size of its own: the zoom taken back off.
-            scaler: snapped(
-              zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
-            ),
-            child: MediaQuery(
-              data: media.copyWith(textScaler: snapped(system)),
-              child: UiZoom(scale: zoom, child: scaled),
-            ),
-          );
-        },
-        child: _themeTransition.wrap(
-          child ?? const SizedBox.shrink(),
-          canvas: AppColors.windowCanvas,
+      builder: (context, child) => _roundCorners(
+        window.viewId,
+        ValueListenableBuilder<int>(
+          valueListenable: CodeFont.uiScale,
+          builder: (context, percent, scaled) {
+            // The whole window is zoomed, not its text alone: its fixed heights,
+            // icons and gaps grow with the text they hold.
+            final zoom = percent / 100;
+            final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
+            // The traffic lights in the middle of the title bar, as it grows.
+            WindowControls.setTitleBarDrop(
+              (AppMetrics.titleBarHeight * zoom -
+                      AppMetrics.nativeTitleBarHeight) /
+                  2,
+              viewId: window.viewId,
+            );
+            // Windows blurs glyphs drawn at a fractional pixel size.
+            TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
+                ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
+                : scaler;
+            final system = media.textScaler;
+            return SystemTextScale(
+              // A terminal at a size of its own: the zoom taken back off.
+              scaler: snapped(
+                zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
+              ),
+              child: MediaQuery(
+                data: media.copyWith(textScaler: snapped(system)),
+                child: UiZoom(scale: zoom, child: scaled),
+              ),
+            );
+          },
+          child: _themeTransition.wrap(
+            child ?? const SizedBox.shrink(),
+            canvas: AppColors.windowCanvas,
+          ),
         ),
       ),
       locale: _locale.locale,
@@ -1171,4 +1208,20 @@ class _LangshenAgentAppState extends State<LangshenAgentApp>
           (AppPlatform.isWindowsHost || AppPlatform.isMacOSApp))
       ? ExcludeSemantics(child: app)
       : app;
+
+  /// [viewId]'s window's app kept inside its corners where they are round,
+  /// as GTK draws them on Linux (see WindowControls.roundCornersOf). The
+  /// clip stays when they turn square, only not clipping, so the app under
+  /// it is kept.
+  static Widget _roundCorners(int viewId, Widget app) => !AppPlatform.isLinux
+      ? app
+      : ValueListenableBuilder<double>(
+          valueListenable: WindowControls.roundCornersOf(viewId),
+          builder: (context, radius, app) => ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            clipBehavior: radius > 0 ? Clip.antiAlias : Clip.none,
+            child: app,
+          ),
+          child: app,
+        );
 }

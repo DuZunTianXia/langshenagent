@@ -10,6 +10,8 @@ import 'package:bao_editor/textmate/textmate_manifest.dart'
     show textMateAssetRoot;
 import 'package:bao_editor/textmate/textmate_syntax.dart';
 import 'package:bao_editor/textmate/textmate_worker.dart';
+import 'package:langshenagent/chat/chat_width.dart';
+import 'package:langshenagent/chat/edit_detail.dart';
 import 'package:langshenagent/chat/user_message_style.dart';
 import 'package:langshenagent/customize/customize_view.dart';
 import 'package:langshenagent/ide/ide_diff_options.dart';
@@ -33,14 +35,15 @@ import 'semantics_tree.dart';
 /// caches futures, which answer in the zone of the test that made them.
 /// Each test starts in [testColorTheme], from its data as the app keeps
 /// it, without reading assets, and with the user's
-/// messages [UserMessageStyle.sticky], which the chat's tests were written
-/// for, not the app's default. The `code` command and
-/// the context menu are stand-ins, never installed: none looks at the
+/// messages [UserMessageStyle.sticky], edits shown as [EditDetail.card] and
+/// the conversation [ChatWidth.narrowest], which the chat's tests were
+/// written for, not the app's defaults. The
+/// `code` command and the context menu are stand-ins, never installed: none looks at the
 /// machine's own. No MCP server is started to see whether it answers, and
 /// neither the upstreams Settings → Models lists nor the Codex CLI's
-/// version is got from langshenagent.dev.
+/// version is got from baocode.dev.
 /// Sessions are the CLI's, with Claude Code as set up on the machine to
-/// pick, which the kernel's tests were written for: those of LangshenAgent's
+/// pick, which the kernel's tests were written for: those of BaoCode's
 /// own core say so. Diffs show as they do by default. The projects in
 /// `/tmp` are listed like any other.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
@@ -54,6 +57,8 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     rootBundle.clear();
     ClaudeCore.current = () => ClaudeCore.cli;
     UserMessageStyle.current.value = UserMessageStyle.sticky;
+    EditDetail.current.value = EditDetail.card;
+    ChatWidth.current.value = ChatWidth.narrowest;
     ShellCommand.debugInstaller = _NoShellCommand();
     ContextMenu.debugInstaller = _NoContextMenu();
     CustomizeView.mcpProber = null;
