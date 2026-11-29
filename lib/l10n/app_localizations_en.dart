@@ -2983,6 +2983,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String noticeKernelSwitch(String target) {
+    return 'Context seamlessly handed off to $target';
+  }
+
+  @override
   String get activityPlanning => 'Planning next move';
 
   @override
@@ -6311,6 +6316,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String gitAutoFetchSeconds(int seconds) {
     return 'Every $seconds seconds';
   }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Git commit message rules';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Reset';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit message prompt rules attribution window ide claude';
 
   @override
   String get claudePathSetting => 'Path';
@@ -14986,4 +15009,104 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get mobileDirectDomainInvalid =>
       'Not a valid domain: letters, digits, dots and dashes only.';
+
+  @override
+  String get mobileRemoteScreen => 'Remote Screen & Control';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.';
+
+  @override
+  String get mobileScreenAllowView => 'Allow Screen Viewing';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.';
+
+  @override
+  String get mobileScreenAllowControl => 'Allow Remote Mouse & Keyboard';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      'Paired phones can move the cursor, click, scroll, and type on this computer.';
+
+  @override
+  String get mobileScreenPermissionScreen => 'Screen Recording Permission';
+
+  @override
+  String get mobileScreenPermissionScreenMissing =>
+      'Required by macOS to capture and stream your screen.';
+
+  @override
+  String get mobileScreenPermissionInput => 'Accessibility Permission';
+
+  @override
+  String get mobileScreenPermissionInputMissing =>
+      'Required by macOS to control the mouse and keyboard remotely.';
+
+  @override
+  String get mobileScreenPermissionGranted => 'Granted';
+
+  @override
+  String get mobileScreenOpenSettings => 'Open System Settings';
+
+  @override
+  String get mobileScreenRefreshPermissions => 'Refresh Permissions';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device is viewing your screen';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device is viewing $display';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device is controlling this computer';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device is controlling $display';
+  }
+
+  @override
+  String get mobileScreenBannerStop => 'Stop';
+
+  @override
+  String get mobileScreenBannerStopTooltip => 'Stop remote screen session';
+
+  @override
+  String get mobileScreenDefaultDevice => 'Phone';
+
+  @override
+  String get remoteHostDialogTitle => 'Open Remote Project';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Choose a saved server or add a new SSH connection';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Open Remote File';
+
+  @override
+  String get remoteFileHostDialogSubtitle =>
+      'Choose a host to browse its files';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Filter hosts or enter user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'No matching hosts';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => 'Clear';
 }

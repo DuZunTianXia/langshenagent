@@ -2897,6 +2897,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String noticeKernelSwitch(String target) {
+    return '已无缝传递上下文到 $target';
+  }
+
+  @override
   String get activityPlanning => '正在规划下一步';
 
   @override
@@ -5926,6 +5931,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String gitAutoFetchSeconds(int seconds) {
     return '每 $seconds 秒';
   }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Git 提交信息生成规则';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      '自动生成提交信息时遵循的自定义规则。留空则使用内置规则。（git.commitMessagePrompt）';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      '例如：使用中文、Conventional Commits 格式，以图标开头（✨ feat:、🐛 fix:），不超过 100 字。';
+
+  @override
+  String get gitCommitMessagePromptReset => '重置';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git 提交信息 提示词 规则 署名 窗口 排除 ide claude commit message prompt';
 
   @override
   String get claudePathSetting => '路径';
@@ -12687,7 +12710,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidePanelUsage => '用量';
 
   @override
-  String get ustatKeywords => '用量 统计 调用 令牌 token 缓存 看板 上游 模型';
+  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型';
 
   @override
   String get ustatAll => '全部';
@@ -12801,7 +12824,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatTokenReasoning => '推理';
 
   @override
-  String get ustatTotalTokens => '总令牌';
+  String get ustatTotalTokens => '总 token';
 
   @override
   String ustatTokensDetail(String input, String output) {
@@ -12865,7 +12888,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatOverTime => '趋势';
 
   @override
-  String get ustatMetricTokens => '令牌';
+  String get ustatMetricTokens => 'token';
 
   @override
   String get ustatMetricCalls => '调用';
@@ -12903,7 +12926,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatTools => '工具占用';
 
   @override
-  String get ustatToolsDetail => '工具结果带入上下文的令牌（估算）、调用次数与运行时长';
+  String get ustatToolsDetail => '工具结果带入上下文的 token（估算）、调用次数与运行时长';
 
   @override
   String get ustatToolSortTokens => '上下文';
@@ -13085,7 +13108,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get ustatRecordOffDescription =>
-      '开启后会记录每一次模型调用：令牌、缓存、耗时，按对话、子代理、工具细分。';
+      '开启后会记录每一次模型调用：token、缓存、耗时，按对话、子代理、工具细分。';
 
   @override
   String get ustatDetailed => '详细记录';
@@ -14155,4 +14178,99 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileDirectDomainInvalid => '不是有效域名：只能用字母、数字、点、横线。';
+
+  @override
+  String get mobileRemoteScreen => '远程屏幕与控制';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      '通过端到端加密通道，在已配对的手机上实时查看或操作这台电脑的屏幕。';
+
+  @override
+  String get mobileScreenAllowView => '允许已配对设备查看屏幕';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      '允许已配对的手机实时查看这台电脑的屏幕。查看期间顶部会显示状态提示条，可随时停止。';
+
+  @override
+  String get mobileScreenAllowControl => '允许远程操作键鼠';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      '允许已配对的手机在电脑上移动光标、点击、滚动和输入文字。';
+
+  @override
+  String get mobileScreenPermissionScreen => '屏幕录制权限';
+
+  @override
+  String get mobileScreenPermissionScreenMissing => 'macOS 需要此权限才能采集并传输屏幕画面。';
+
+  @override
+  String get mobileScreenPermissionInput => '辅助功能权限';
+
+  @override
+  String get mobileScreenPermissionInputMissing => 'macOS 需要此权限才能远程操控鼠标和键盘。';
+
+  @override
+  String get mobileScreenPermissionGranted => '已授权';
+
+  @override
+  String get mobileScreenOpenSettings => '前往系统设置';
+
+  @override
+  String get mobileScreenRefreshPermissions => '刷新权限状态';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device 正在查看此屏幕';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device 正在查看「$display」';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device 正在控制这台电脑';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device 正在控制「$display」';
+  }
+
+  @override
+  String get mobileScreenBannerStop => '停止';
+
+  @override
+  String get mobileScreenBannerStopTooltip => '立即断开远程屏幕连接';
+
+  @override
+  String get mobileScreenDefaultDevice => '手机';
+
+  @override
+  String get remoteHostDialogTitle => '打开远程项目';
+
+  @override
+  String get remoteHostDialogSubtitle => '选择已有服务器，或新增 SSH 连接';
+
+  @override
+  String get remoteFileHostDialogTitle => '打开远程文件';
+
+  @override
+  String get remoteFileHostDialogSubtitle => '选择主机以浏览其文件';
+
+  @override
+  String get remoteHostSearchPlaceholder => '筛选主机，或直接输入 user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => '没有匹配的主机';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => '清空';
 }

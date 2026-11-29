@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
+import 'package:bao_remote/claude.dart' show ClaudeHistoryPage, IndexedTurnHit;
 import 'package:bao_remote/client.dart' show SshCore;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -61,6 +61,22 @@ typedef ClaudeHistoryReader = Future<List<Map<String, Object?>>> Function(
 typedef ClaudeHistoryPager = Future<ClaudeHistoryPage> Function(
   SessionRecord session, {
   required int turns,
+  String? before,
+});
+
+/// Reads earlier turns of a kept session back at least through [until].
+typedef ClaudeHistoryUntilPager = Future<ClaudeHistoryPage> Function(
+  SessionRecord session, {
+  required int turns,
+  String? before,
+  required String until,
+});
+
+/// Searches unloaded earlier turns before [before] via the session index.
+typedef ClaudeEarlierSearcher = Future<List<IndexedTurnHit>> Function(
+  SessionRecord session,
+  String patternSource, {
+  required bool caseSensitive,
   String? before,
 });
 
@@ -135,6 +151,8 @@ class ClaudeCodeKernel
     required this._start,
     ClaudeHistoryReader? readHistory,
     ClaudeHistoryPager? readHistoryPage,
+    ClaudeHistoryUntilPager? readHistoryUntil,
+    ClaudeEarlierSearcher? searchEarlierHistory,
     this._readGoal,
     this._forkSession,
     ClaudeUsageSwitch? usageOffBy,
@@ -146,7 +164,9 @@ class ClaudeCodeKernel
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
-       _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment {
+       _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment,
+       _untilPager = readHistoryUntil,
+       _searchEarlier = searchEarlierHistory {
     _translator =
         ClaudeTranslator(
             emit: emit,
@@ -194,11 +214,17 @@ class ClaudeCodeKernel
     }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
-    // not on the context another model was last on.
-    if ((_context.resume, _model, _window)
-        case (_?, final model?, final window?)
-        when _providers.resolve(model) != null) {
-      _pickedWindows[model] = window;
+    // not on the context another model was last on. Antigravity ACP manages
+    // its own context window and ignores picked values.
+    if ((_context.resume, _model, _window) case (
+      _?,
+      final model?,
+      final window?,
+    )) {
+      if (_providers.resolve(model) case (final provider, final info)
+          when provider.protocolOf(info) != ProviderProtocol.agy) {
+        _pickedWindows[model] = window;
+      }
     }
     Future<ClaudeHistoryPage> wholePage(
       SessionRecord session, {
@@ -270,6 +296,9 @@ class ClaudeCodeKernel
   @override
   bool get loadingEarlier => _earlierLoad != null;
   ClaudeHistoryPager? _pager;
+  final ClaudeHistoryUntilPager? _untilPager;
+  final ClaudeEarlierSearcher? _searchEarlier;
+  final Set<String> _loadedEntryIds = {};
 
   /// What to read the turns before those read by, if there are some.
   String? _earlier;
@@ -279,6 +308,34 @@ class ClaudeCodeKernel
   /// cut so; see [ClaudeTranslator.head]): the turn the page before it ends
   /// with goes on past it, and is timed to where it ends.
   ({DateTime? until, bool stopped})? _readHead;
+
+  /// Restored Antigravity swarm snapshot for history pagination: cached on
+  /// first discovery so [loadEarlier] interleaves earlier pages' board posts
+  /// and populates earlier worker cards in place.
+  SwarmSnapshot? _restoredSwarm;
+
+  /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
+  /// interleaving swarm board posts into an earlier page.
+  DateTime? _replayedEarliestUtc;
+
+  /// Swarm board post sequences and worker card ids already emitted across
+  /// replayed history pages, preventing duplicates across page boundaries.
+  final Set<int> _replayedSwarmSeqs = {};
+  final Set<String> _replayedSwarmWorkers = {};
+
+  /// Ordered `(promptId, kernelId)` history of turns observed (replayed or
+  /// sent) in this conversation, oldest first: detects live kernel switches
+  /// and restores the prior kernel on rewind.
+  final List<({String promptId, String kernelId})> _turnKernels = [];
+
+  /// Fallback kernel when a replayed page had assistant entries before any
+  /// prompt (mid-turn page cut) and no prompt turns after them.
+  String? _initialKernel;
+
+  /// Earliest loaded prompt whose kernel is known (when that page began at a
+  /// turn boundary), so [loadEarlier] emits a [KernelSwitchItem] across page
+  /// boundaries.
+  ({String promptId, String kernelId})? _headKernel;
 
   /// Writes wait on this: for the process to be ready, and for a rewind to
   /// land before the message that follows it.
@@ -708,6 +765,7 @@ class ClaudeCodeKernel
               : [?PasteStore.directory],
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
+          approvesAll: workspace?.approvesAll ?? false,
           tools: workspace?.tools,
           userServers: workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
@@ -887,6 +945,11 @@ class ClaudeCodeKernel
         })
         .catchError((Object error) {
           if (_turn case final turn?) {
+            if (_transport == null &&
+                _turnKernels.isNotEmpty &&
+                _turnKernels.last.promptId == turn) {
+              _turnKernels.removeLast();
+            }
             emit(
               ItemUpserted(
                 nextSeq,
@@ -1073,6 +1136,18 @@ class ClaudeCodeKernel
     } else {
       // A context picked since it started: taken up now, while idle.
       _applyWindow();
+      final nextKernel = _activeKernelId;
+      final prevKernel = _turnKernels.lastOrNull?.kernelId ?? _initialKernel;
+      if (prevKernel != null && prevKernel != nextKernel) {
+        emit(
+          ItemUpserted(
+            nextSeq,
+            ClaudeTranslator.kernelSwitchItemId(turn.id),
+            KernelSwitchItem(fromKernel: prevKernel, toKernel: nextKernel),
+          ),
+        );
+      }
+      _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
       _beginTurn(turn.id);
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
@@ -1221,8 +1296,7 @@ class ClaudeCodeKernel
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
-        tokensPerSecond:
-            _translator.averageSpeed ?? _translator.estimatedSpeed,
+        tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
       );
     }
@@ -1451,7 +1525,12 @@ class ClaudeCodeKernel
               '${response['error'] ?? response['reason'] ?? 'turned down'}',
             );
           }
+          final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
+          if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
           emit(Rewound(nextSeq, itemId: itemId, index: index));
+          emit(
+            ItemRemoved(nextSeq, ClaudeTranslator.kernelSwitchItemId(itemId)),
+          );
           // Its last request held what is rewound too.
           _usage?.clearContext();
           _toldContext = null;
@@ -3130,11 +3209,13 @@ class ClaudeCodeKernel
     final content = (line['message'] as Map?)?['content'];
     if (content is! List) return;
     for (final block in content) {
-      if (block case {
-        'type': 'tool_use',
-        'id': final String id,
-        'name': 'Agent' || 'Task',
-      } when id.isNotEmpty) {
+      if (block
+          case {
+            'type': 'tool_use',
+            'id': final String id,
+            'name': 'Agent' || 'Task',
+          }
+          when id.isNotEmpty) {
         ids.add(id);
       }
     }
@@ -3148,10 +3229,8 @@ class ClaudeCodeKernel
     final content = (line['message'] as Map?)?['content'];
     if (content is! List) return;
     for (final block in content) {
-      if (block case {
-        'type': 'tool_result',
-        'tool_use_id': final String id,
-      } when agentToolUseIds.contains(id)) {
+      if (block case {'type': 'tool_result', 'tool_use_id': final String id}
+          when agentToolUseIds.contains(id)) {
         final text = switch (block['content']) {
           final String s => s,
           final List blocks => [
@@ -3167,6 +3246,37 @@ class ClaudeCodeKernel
     }
   }
 
+  static String? _findAgySessionId(List<Map<String, Object?>> entries) {
+    String? agySessionId;
+    for (final line in entries) {
+      if (line case {
+        'type': 'antigravity-session',
+        'agySessionId': final String id,
+      }) {
+        agySessionId = id;
+      }
+    }
+    return agySessionId;
+  }
+
+  Future<SwarmSnapshot?> _loadSwarmSnapshot(String agySessionId) async {
+    if (RemoteLocation.hostOf(_cwd) case final host?) {
+      try {
+        final client = await SshHosts.instance[host].ready;
+        if (_disposed) return null;
+        final restored = await client.agySwarmSnapshot(agySessionId);
+        if (_disposed) return null;
+        return restored;
+      } on Object {
+        // Remote host unreachable or older server: do not block history.
+        return null;
+      }
+    }
+    final brainDir = agyLocalBrainDir();
+    if (brainDir == null) return null;
+    return readSwarmSnapshotSync(brainDir, agySessionId);
+  }
+
   Future<void> _replay(ClaudeHistoryPager read, SessionRecord session) async {
     // Read in the constructor, before anyone listens: seen when asked.
     _loadingHistory = true;
@@ -3175,48 +3285,53 @@ class ClaudeCodeKernel
       final keptTurns = _keptTurns(session);
       final page = await read(session, turns: _firstTurns);
       final kept = await keptTurns;
+      if (_disposed) return;
       _earlier = page.earlier;
+      final agySessionId = _findAgySessionId(page.entries);
+      SwarmSnapshot? restoredSwarm;
+      if (agySessionId != null) {
+        restoredSwarm = await _loadSwarmSnapshot(agySessionId);
+        if (_disposed) return;
+        _restoredSwarm = restoredSwarm;
+      }
       _translator
         ..replaying = true
-        ..keptTurns = kept;
+        ..keptTurns = kept
+        ..prepareReplayKernels(page.entries);
       var counted = false;
       var whole = page.earlier == null;
-      String? agySessionId;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
-      for (final line in page.entries) {
-        if (line['type'] == 'assistant') {
-          counted |= _countRequest(line);
-          _collectAgentToolUseIds(line, agentToolUseIds);
-        } else if (line['type'] == 'user') {
-          _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
-        }
-        if (line case {
-          'type': 'antigravity-session',
-          'agySessionId': final String id,
-        }) {
-          agySessionId = id;
-        }
-        _results.add(line);
-        // What the model told before it is no longer what it holds.
-        if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
-          _toldContext = null;
-          whole = true;
-        }
-        _translator.translate(line);
+      _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
+        page.entries,
+        swarm: restoredSwarm,
+        hasEarlier: page.earlier != null,
+        emittedSwarmSeqs: _replayedSwarmSeqs,
+        seenSwarmWorkers: _replayedSwarmWorkers,
+        onEntry: (line) {
+          if (line['type'] == 'assistant') {
+            counted |= _countRequest(line);
+            _collectAgentToolUseIds(line, agentToolUseIds);
+          } else if (line['type'] == 'user') {
+            _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
+          }
+          _results.add(line);
+          // What the model told before it is no longer what it holds.
+          if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
+            _toldContext = null;
+            whole = true;
+          }
+        },
+      );
+      if (restoredSwarm != null) {
+        emit(SwarmReported(nextSeq, restoredSwarm));
       }
-      if (agySessionId != null) {
+      if (agySessionId != null && subagentConvIds.isNotEmpty) {
         const maxSteps = 120;
         if (RemoteLocation.hostOf(_cwd) case final host?) {
           try {
             final client = await SshHosts.instance[host].ready;
             if (_disposed) return;
-            final restored = await client.agySwarmSnapshot(agySessionId);
-            if (_disposed) return;
-            if (restored != null) {
-              _translator.applySwarm(restored);
-              emit(SwarmReported(nextSeq, restored));
-            }
             for (final MapEntry(key: toolUseId, value: convId)
                 in subagentConvIds.entries) {
               final steps = await client.agySwarmTranscript(convId);
@@ -3234,11 +3349,6 @@ class ClaudeCodeKernel
         } else {
           final brainDir = agyLocalBrainDir();
           if (brainDir != null) {
-            final restored = readSwarmSnapshotSync(brainDir, agySessionId);
-            if (restored != null) {
-              _translator.applySwarm(restored);
-              emit(SwarmReported(nextSeq, restored));
-            }
             for (final MapEntry(key: toolUseId, value: convId)
                 in subagentConvIds.entries) {
               final steps = await readSwarmWorkerTranscript(brainDir, convId);
@@ -3260,6 +3370,14 @@ class ClaudeCodeKernel
       }
       _readHead = _translator.head;
       _translator.endReplay();
+      if (_translator.replayedTurns.isNotEmpty) {
+        _turnKernels.insertAll(0, _translator.replayedTurns);
+      } else if (_translator.lastKernel case final kernel?) {
+        _initialKernel = kernel;
+      }
+      _headKernel = _translator.hasHeadAssistant
+          ? null
+          : _translator.firstPromptKernel;
       if (counted) _reportStats();
       _reportContext();
     } on Object catch (error) {
@@ -3288,17 +3406,85 @@ class ClaudeCodeKernel
     });
   }
 
-  Future<void> _readEarlier() async {
+  @override
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) async {
+    final session = _context.resume;
+    final before = _earlier;
+    if (session == null || before == null || _disposed) return const [];
+    final searcher = _searchEarlier;
+    if (searcher == null) return const [];
+    try {
+      final hits = await searcher(
+        session,
+        pattern.pattern,
+        caseSensitive: pattern.isCaseSensitive,
+        before: before,
+      );
+      return [
+        for (final hit in hits)
+          (promptUuid: hit.promptUuid, occurrences: hit.occurrences),
+      ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  @override
+  Future<void> loadUntil(String promptUuid) async {
+    while (_earlierLoad != null) {
+      await _earlierLoad;
+      if (_disposed) return;
+    }
+    if (_earlier == null || _disposed) return;
+    if (_loadedEntryIds.contains(promptUuid)) return;
+    if (_untilPager != null) {
+      await (_earlierLoad ??= _readEarlier(until: promptUuid).whenComplete(() {
+        _earlierLoad = null;
+        if (!_disposed) emitInfoChanged();
+      }));
+      return;
+    }
+    // Fallback for custom pagers without `until`: page back until the prompt
+    // arrives or history ends.
+    while (_earlier != null && !_disposed) {
+      final before = _earlier;
+      await loadEarlier();
+      if (_earlier == before || _loadedEntryIds.contains(promptUuid)) break;
+    }
+  }
+
+  Future<void> _readEarlier({String? until}) async {
     emitInfoChanged();
     try {
       final keptTurns = _keptTurns(_context.resume!);
-      final page = await _pager!(
-        _context.resume!,
-        turns: _earlierTurns,
-        before: _earlier,
-      );
+      final page = until != null && _untilPager != null
+          ? await _untilPager(
+              _context.resume!,
+              turns: _earlierTurns,
+              before: _earlier,
+              until: until,
+            )
+          : await _pager!(
+              _context.resume!,
+              turns: _earlierTurns,
+              before: _earlier,
+            );
       final kept = await keptTurns;
       if (_disposed) return;
+      var discoveredSwarm = false;
+      if (_restoredSwarm == null) {
+        if (_findAgySessionId(page.entries) case final agyId?) {
+          final restored = await _loadSwarmSnapshot(agyId);
+          if (_disposed) return;
+          if (restored != null) {
+            _restoredSwarm = restored;
+            _translator.recordSwarmHistory(restored);
+            discoveredSwarm = true;
+          }
+        }
+      }
       // Told apart from the live one: it only gathers the items, and its
       // events never reach the stream.
       var seq = 0;
@@ -3310,19 +3496,51 @@ class ClaudeCodeKernel
               ownModel: _ownModel,
             )
             ..replaying = true
-            ..keptTurns = kept;
+            ..keptTurns = kept
+            ..prepareReplayKernels(page.entries);
       var counted = false;
-      for (final line in page.entries) {
-        if (line['type'] == 'assistant') {
-          counted |= _countRequest(line, earlier: true);
-        }
-        translator.translate(line);
+      final pageStartUtc = translator.replayEntriesWithSwarm(
+        page.entries,
+        swarm: _restoredSwarm,
+        pageEndUtc: _replayedEarliestUtc,
+        hasEarlier: page.earlier != null,
+        emittedSwarmSeqs: _replayedSwarmSeqs,
+        seenSwarmWorkers: _replayedSwarmWorkers,
+        onEntry: (line) {
+          if (line['uuid'] case final String id) _loadedEntryIds.add(id);
+          if (line['type'] == 'assistant') {
+            counted |= _countRequest(line, earlier: true);
+          }
+        },
+      );
+      if (pageStartUtc != null) {
+        _replayedEarliestUtc = pageStartUtc;
       }
       translator.endPage(after: _readHead);
+      if (discoveredSwarm && _restoredSwarm != null) {
+        emit(SwarmReported(nextSeq, _restoredSwarm!));
+      }
       if (counted) _reportStats();
       _earlier = page.earlier;
       _readHead = translator.head;
-      emit(HistoryPrepended(nextSeq, [...items.liveItems]));
+      final prepended = [...items.liveItems];
+      final head = _headKernel;
+      final earlierLast = translator.lastKernel;
+      if (earlierLast != null && head != null && earlierLast != head.kernelId) {
+        prepended.add((
+          ClaudeTranslator.kernelSwitchItemId(head.promptId),
+          KernelSwitchItem(fromKernel: earlierLast, toKernel: head.kernelId),
+        ));
+      }
+      if (translator.replayedTurns.isNotEmpty) {
+        _turnKernels.insertAll(0, translator.replayedTurns);
+      } else if (_initialKernel == null && earlierLast != null) {
+        _initialKernel = earlierLast;
+      }
+      _headKernel = translator.hasHeadAssistant
+          ? null
+          : (translator.firstPromptKernel ?? _headKernel);
+      emit(HistoryPrepended(nextSeq, prepended));
     } on Object catch (error) {
       if (_disposed) return;
       emit(
@@ -3384,12 +3602,13 @@ class ClaudeCodeKernel
   List<KernelCommand>? _commandCache;
 
   /// What the CLI counted, once it runs with the window now picked; before
-  /// that, the window it is to start with (200K when none is picked), so
-  /// the context reads the same before the first message as after it.
+  /// that, the window it is to start with (200K when none is picked; 0 on
+  /// Antigravity ACP until agy reports the model's real window), so the
+  /// context reads the same before the first message as after it.
   @override
   int get contextWindow => _contextReported && _launchedWindow == _autocompact
       ? _contextWindow
-      : _autocompact ?? 200000;
+      : _autocompact ?? (_onAgy ? 0 : 200000);
 
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
@@ -3565,10 +3784,19 @@ class ClaudeCodeKernel
     null => false,
   };
 
-  /// Whether Antigravity's models are offered here: on both local and SSH
-  /// projects, excluding unwatched bots.
-  bool get _agyOffered =>
-      _workspace?.tools == null && !(_workspace?.approvesAll ?? false);
+  /// The kernel endpoint id that [model] runs on.
+  String _kernelIdOf(String? model) => switch (_resolveCustom(model)) {
+    (final provider, final info)
+        when provider.protocolOf(info) == ProviderProtocol.agy =>
+      ClaudeTranslator.antigravityKernelId,
+    _ => ClaudeTranslator.claudeCodeKernelId,
+  };
+
+  String get _activeKernelId => _kernelIdOf(_model);
+
+  /// Whether Antigravity's models are offered here: on local projects, SSH
+  /// projects, and bots alike.
+  bool get _agyOffered => true;
 
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.
@@ -3658,7 +3886,14 @@ class ClaudeCodeKernel
     final target = _resolveCustom(id);
     final sameProvider = _providerKeyOf(id) == _onProvider;
     // Its own effort and context, if it had them: not the one before's.
-    if (_pickedWindows[id] case final window?) _window = window;
+    final targetIsAgy = switch (target) {
+      (final provider, final info) =>
+        provider.protocolOf(info) == ProviderProtocol.agy,
+      null => false,
+    };
+    if (!targetIsAgy) {
+      if (_pickedWindows[id] case final window?) _window = window;
+    }
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;
     final variant = target != null
@@ -3768,9 +4003,13 @@ class ClaudeCodeKernel
     _ => info.initialContext,
   };
 
-  /// The context the session compacts at: a provider's model's, else as
-  /// picked (null for the CLI's own).
+  /// The context the session compacts at: a provider's model's (none for
+  /// Antigravity ACP, whose CLI manages its own context window and
+  /// compaction), else as picked (null for the CLI's own).
   int? get _autocompact => switch (_custom) {
+    (final provider, final info)
+        when provider.protocolOf(info) == ProviderProtocol.agy =>
+      null,
     (_, final info) => _windowFor(info),
     null => _window,
   };
@@ -3878,7 +4117,10 @@ class ClaudeCodeKernel
   late final ModelSetting contextSize = _ModelSetting(
     optionsFor: (model) {
       // A provider's model: what it offers, by the number of tokens.
-      if (_providers.resolve(model) case (_, final info)) {
+      // Antigravity ACP manages its own context window and compaction, so it
+      // offers no context size choice.
+      if (_providers.resolve(model) case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return const [];
         return [
           for (final tokens in info.contextOptions)
             KernelOption(
@@ -3898,7 +4140,10 @@ class ClaudeCodeKernel
       ];
     },
     selected: () {
-      if (_custom case (_, final info)) return '${_windowFor(info)}';
+      if (_custom case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        return '${_windowFor(info)}';
+      }
       // Shown as picked until the process restarts with it, as the next
       // message is sent.
       final window = _window != _launchedWindow
@@ -3913,7 +4158,8 @@ class ClaudeCodeKernel
     },
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
-      if (_providers.resolve(model) case (_, final info)) {
+      if (_providers.resolve(model) case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
@@ -3924,6 +4170,10 @@ class ClaudeCodeKernel
           ?.key;
     },
     select: (model, id) {
+      if (_providers.resolve(model) case (final provider, final info)
+          when provider.protocolOf(info) == ProviderProtocol.agy) {
+        return;
+      }
       final switching = model != this.model.selected;
       if (switching) _keepModelSettings();
       if (_providers.resolve(model) != null) {
@@ -4041,7 +4291,7 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' && !_onAgy ? 'plan' : _cliApproval;
+  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
@@ -4098,8 +4348,12 @@ class ClaudeCodeKernel
       _work = 'plan';
     } else {
       if (_work == 'plan') _work = 'agent';
-      _approval = mode;
-      _applyPlanReview();
+      final keepApproval =
+          mode == _cliApproval || (_onAgy && mode == 'default');
+      if (!keepApproval) {
+        _approval = mode;
+        _applyPlanReview();
+      }
     }
     emitInfoChanged();
   }
@@ -4120,11 +4374,7 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    // No Plan on Antigravity's models yet.
-    options: () => [
-      for (final option in _works)
-        if (option.id != 'plan' || !_onAgy) option,
-    ],
+    options: () => _works,
     selected: () => _work,
     select: (id) {
       _work = id;

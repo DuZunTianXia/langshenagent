@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -276,7 +278,9 @@ class _MarkdownViewState extends State<MarkdownView> {
   /// scrolled out of the history and back (the minimap scrubbed through
   /// it, back and forth) is not parsed again. Its nodes are only read.
   static final Map<String, List<md.Node>> _parsed = {};
-  static const _parsedKept = 160;
+  static const _parsedKept = 480;
+  static const _parsedMaxChars = 2 * 1024 * 1024;
+  static int _parsedChars = 0;
 
   /// [text] parsed, as lately if it was; kept for later if [keep] (not as a
   /// reply streams in: each would be kept a moment, the others pushed out).
@@ -284,9 +288,14 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (_parsed.remove(text) case final nodes?) return _parsed[text] = nodes;
     final nodes = MarkdownView._document.parse(text);
     if (endsInOpenFence(text)) _markWriting(nodes);
-    if (keep) {
+    if (keep && text.length <= _parsedMaxChars ~/ 4) {
       _parsed[text] = nodes;
-      if (_parsed.length > _parsedKept) _parsed.remove(_parsed.keys.first);
+      _parsedChars += text.length;
+      while (_parsed.length > _parsedKept || _parsedChars > _parsedMaxChars) {
+        final oldest = _parsed.keys.first;
+        _parsed.remove(oldest);
+        _parsedChars -= oldest.length;
+      }
     }
     return nodes;
   }
@@ -962,14 +971,9 @@ class _Table extends StatefulWidget {
   State<_Table> createState() => _TableState();
 }
 
-class _TableState extends State<_Table> {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
+class _TableState extends State<_Table> with SidewaysWrap {
+  /// Keeps the table's cells (and any selection in them) across wrap toggles.
+  final _table = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -993,8 +997,15 @@ class _TableState extends State<_Table> {
         .map((row) => row.$2.length)
         .reduce((a, b) => a > b ? a : b);
     final line = BorderSide(color: themeColors['chat.requestBorder']);
+    final wrap = wrapped;
     final table = Table(
-      defaultColumnWidth: const IntrinsicColumnWidth(),
+      key: _table,
+      // Wrapped, columns shrink to fit the available width so cells wrap,
+      // capping each column's minimum width so long unbreakable tokens wrap
+      // instead of clipping columns off the right edge.
+      defaultColumnWidth: wrap
+          ? _WrappedColumnWidth(columns)
+          : const IntrinsicColumnWidth(),
       // The card draws the edge.
       border: TableBorder.symmetric(inside: line),
       children: [
@@ -1031,32 +1042,67 @@ class _TableState extends State<_Table> {
           ),
       ],
     );
+    Widget scroll(Widget table) => SingleChildScrollView(
+      controller: wrapScroll,
+      scrollDirection: Axis.horizontal,
+      child: TableSelection(
+        registrar: SelectionContainer.maybeOf(context),
+        child: WillChangePaint(child: table),
+      ),
+    );
     return Align(
       alignment: AlignmentDirectional.centerStart,
-      child: Container(
-        // The edge over the cells, the header's color clipped to the corners.
-        foregroundDecoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.fromBorderSide(line),
-        ),
-        decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
-        clipBehavior: Clip.antiAlias,
-        child: HoverScrollbar(
-          controller: _scroll,
-          // The table's selection is its own, not the scroll view's.
-          child: SelectionContainer.disabled(
-            child: SingleChildScrollView(
-              controller: _scroll,
-              scrollDirection: Axis.horizontal,
-              child: TableSelection(
-                registrar: SelectionContainer.maybeOf(context),
-                child: WillChangePaint(child: table),
-              ),
+      child: wrapContextMenu(
+        context,
+        child: Container(
+          // The edge over the cells, the header's color clipped to the
+          // corners.
+          foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.fromBorderSide(line),
+          ),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
+          clipBehavior: Clip.antiAlias,
+          child: HoverScrollbar(
+            controller: wrapScroll,
+            // The table's selection is its own, not the scroll view's.
+            child: SelectionContainer.disabled(
+              child: wrap
+                  // No wider than there is room for.
+                  ? LayoutBuilder(
+                      builder: (_, constraints) => scroll(
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: table,
+                        ),
+                      ),
+                    )
+                  : scroll(table),
             ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Like [IntrinsicColumnWidth] with `flex: 1`, but caps each column's minimum
+/// width at an equal share of the table's max width so long unbreakable tokens
+/// (URLs, paths) wrap inside their cell instead of overflowing and clipping
+/// columns off the right edge.
+class _WrappedColumnWidth extends IntrinsicColumnWidth {
+  const _WrappedColumnWidth(this.columns) : super(flex: 1);
+
+  final int columns;
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    final min = super.minIntrinsicWidth(cells, containerWidth);
+    return containerWidth.isFinite
+        ? math.min(min, containerWidth / columns)
+        : min;
   }
 }
 
@@ -1100,7 +1146,10 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
         color: AppColors.textPrimary,
       ),
       children: inner(
-        style.copyWith(fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+        style.copyWith(
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary,
+        ),
       ),
     ),
     'em' || 'i' => TextSpan(

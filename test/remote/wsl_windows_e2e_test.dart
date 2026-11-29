@@ -4,9 +4,9 @@
 // to and opened, then its files, Git and the status bar. Real WSL, real
 // server: opt in with
 //
-//   $env:LANGSHENAGENT_REMOTE_SERVER_DIR = '<a folder with VERSION and
-//       langshenagent-server-linux-x64>'
-//   $env:LANGSHENAGENT_WSL_DISTRO = 'Ubuntu-24.04'
+//   $env:BAOCODE_REMOTE_SERVER_DIR = '<a folder with VERSION and
+//       baocode-server-linux-x64>'
+//   $env:BAOCODE_WSL_DISTRO = 'Ubuntu-24.04'
 //   flutter test --run-skipped -t wsl-e2e test/remote/wsl_windows_e2e_test.dart
 //
 // The host pick is drawn to build/wsl_e2e/hosts.png too, to look at.
@@ -18,10 +18,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:langshenagent/ide/ide_quick_input.dart';
 import 'package:langshenagent/l10n/l10n.dart';
 import 'package:langshenagent/remote/open_remote.dart';
 import 'package:langshenagent/remote/remote_browser.dart';
+import 'package:langshenagent/remote/remote_files.dart';
+import 'package:langshenagent/remote/remote_host_dialog.dart';
 import 'package:langshenagent/remote/remote_location.dart';
 import 'package:langshenagent/remote/remote_status.dart';
 import 'package:langshenagent/remote/ssh_host.dart';
@@ -34,7 +35,7 @@ import 'package:path/path.dart' as p;
 import 'remote_harness.dart' show until;
 
 void main() {
-  final distro = Platform.environment['LANGSHENAGENT_WSL_DISTRO'] ?? 'Ubuntu-24.04';
+  final distro = Platform.environment['BAOCODE_WSL_DISTRO'] ?? 'Ubuntu-24.04';
   final host = 'wsl+$distro';
   final previous = SshHosts.instance;
   late SshHosts hosts;
@@ -57,7 +58,7 @@ void main() {
 
   testWidgets('picked from the WSL hosts, opened, its files and Git there; '
       'the status bar says WSL', (tester) async {
-    final shown = <IdeQuickPick>[];
+    final shown = <RemoteHostPickRequest>[];
     String? opened;
     String? connected;
     // The browser, as a model: what the test asks of it, once connected.
@@ -77,21 +78,14 @@ void main() {
     );
     await tester.runAsync(flow.start);
     final pick = shown.single;
-    final items = pick.itemsFor!('');
-    final labels = [
-      for (final item in items)
-        switch (item) {
-          IdeQuickPickSeparator(:final label) => '-- $label',
-          IdeQuickPickItem(:final label) => label,
-        },
-    ];
+    final labels = [for (final entry in pick.wsl) entry.label];
     // ignore: avoid_print
-    print('hosts: $labels');
-    expect(labels, containsAllInOrder(['-- WSL', distro]));
+    print('wsl hosts: $labels');
+    expect(labels, contains(distro));
 
     // The pick as the window shows it.
     final boundary = GlobalKey();
-    await tester.binding.setSurfaceSize(const Size(900, 420));
+    await tester.binding.setSurfaceSize(const Size(900, 560));
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
@@ -101,7 +95,7 @@ void main() {
         home: RepaintBoundary(
           key: boundary,
           child: Material(
-            child: IdeQuickInput.pick(pick: pick, onClose: () {}),
+            child: RemoteHostDialog(request: pick, onClose: () {}),
           ),
         ),
       ),
@@ -121,12 +115,10 @@ void main() {
     await tester.pumpWidget(const SizedBox());
 
     // Picked: connected over wsl.exe, then its home to browse.
-    final item = items.whereType<IdeQuickPickItem>().firstWhere(
-      (item) => item.label == distro,
-    );
+    final item = pick.wsl.firstWhere((item) => item.label == distro);
     late final RemoteBrowserModel model;
     await tester.runAsync(() async {
-      pick.onDidAccept!(item);
+      pick.onPick(item.host);
       await until(() => requests.isNotEmpty);
       model = RemoteBrowserModel(requests.single);
       await model.connect().timeout(const Duration(seconds: 60));

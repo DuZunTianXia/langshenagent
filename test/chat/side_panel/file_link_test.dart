@@ -1,3 +1,4 @@
+import 'package:bao_remote/acp.dart' show AgyLaunchOptions;
 import 'package:langshenagent/chat/side_panel/file_link.dart';
 import 'package:langshenagent/chat/widgets/markdown_view.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_transport.dart';
@@ -305,7 +306,7 @@ void main() {
 I changed [chat_screen.dart](lib/chat/chat_screen.dart#L42) and
 [the strip](lib/chat/panels/activity_strip.dart#L10-L30), and added
 [notes](<docs/release notes.md#L3>). The entry point is `lib/main.dart:12`,
-see also `pubspec.yaml` and [the site](https://langshenagent.dev).
+see also `pubspec.yaml` and [the site](https://baocode.dev).
 
 - [workbench.dart:2530](lib/workbench.dart#L2530)
 - `flutter test` runs them
@@ -344,6 +345,10 @@ see also `pubspec.yaml` and [the site](https://langshenagent.dev).
     expect(prompt, contains(ClaudeLaunch.formatting));
     expect(ClaudeLaunch.fileLinks, contains('#L42-L58'));
     expect(ClaudeLaunch.formatting, contains(r'\(...\)'));
+    expect(
+      ClaudeLaunch.appendedSystemPrompt,
+      AgyLaunchOptions.defaultAppendedSystemPrompt,
+    );
     // Its examples parse as it asks them to be written.
     expect(
       FileLink.parseHref('/absolute/path/to/file#L42'),

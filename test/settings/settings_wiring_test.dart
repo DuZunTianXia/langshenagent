@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:langshenagent/ide/git/commit_message.dart'
+    show CommitMessagePromptSetting;
+import 'package:langshenagent/ide/ide_input.dart';
 import 'package:langshenagent/ide/ide_notifications.dart';
 import 'package:langshenagent/kernel/commit_attribution.dart';
 import 'package:langshenagent/keybindings/import_dialog.dart';
@@ -40,7 +43,7 @@ void main() {
   late AppSettings settings;
 
   setUp(() async {
-    data = await Directory.systemTemp.createTemp('langshenagent-settings-wiring');
+    data = await Directory.systemTemp.createTemp('baocode-settings-wiring');
     home = await createFakeHome();
     KeybindingService.instance = KeybindingService()
       ..debugPlatform = KeybindingPlatform.mac;
@@ -90,7 +93,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      LangshenAgentApp(workspace: workspace ?? Workspace.mock(), settings: settings),
+      BaoCodeApp(workspace: workspace ?? Workspace.mock(), settings: settings),
     );
     await tester.pump();
   }
@@ -170,7 +173,7 @@ void main() {
     }))!;
     expect(keymap.builtIn, isTrue);
     expect(service.keymapName, 'Atom');
-    expect(files.settings['langshenagent.keymap'], 'ms-vscode.atom-keybindings');
+    expect(files.settings['baocode.keymap'], 'ms-vscode.atom-keybindings');
 
     Navigator.of(tester.element(dialog)).pop();
     await tester.pumpAndSettle();
@@ -269,7 +272,7 @@ void main() {
     await tester.runAsync(() async {
       await write(
         DataDirectory(data.path).settingsFile,
-        '{ "langshenagent.keymap": "ms-vscode.atom-keybindings" }',
+        '{ "baocode.keymap": "ms-vscode.atom-keybindings" }',
       );
       await start();
     });
@@ -308,7 +311,7 @@ void main() {
     expect(find.byType(GeneralSettingsPage), findsOneWidget);
     // The main window's comes first.
     final dropdown = find.byType(SettingsDropdown).at(1);
-    expect(tester.widget<SettingsDropdown>(dropdown).current, 'LangshenAgent');
+    expect(tester.widget<SettingsDropdown>(dropdown).current, 'BaoCode');
     expect(find.text(CommitAttribution.baoCodeCommit), findsOneWidget);
 
     Future<void> choose(String label) async {
@@ -331,13 +334,13 @@ void main() {
       contains('"chat.commitAttribution": "none"'),
     );
 
-    await choose('LangshenAgent');
+    await choose('BaoCode');
     await settle(
       tester,
       () => !files.settings.values.containsKey(CommitAttribution.settingKey),
     );
     await tester.pump();
-    expect(tester.widget<SettingsDropdown>(dropdown).current, 'LangshenAgent');
+    expect(tester.widget<SettingsDropdown>(dropdown).current, 'BaoCode');
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('the main window is kept in settings.json, the default '
@@ -396,4 +399,72 @@ void main() {
     await files.argv.load();
     expect(locale.setting, 'en');
   });
+
+  testWidgets('custom git commit message rules persist in settings.json and '
+      'reset removes the key', (tester) async {
+    addTearDown(() => CommitMessagePromptSetting.current = () => '');
+    await tester.runAsync(start);
+    CommitMessagePromptSetting.current = () => CommitMessagePromptSetting.parse(
+      files.settings[CommitMessagePromptSetting.settingKey],
+    );
+    await pumpApp(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.comma);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.byType(GeneralSettingsPage), findsOneWidget);
+
+    final label = find.text('Git commit message rules');
+    await tester.scrollUntilVisible(
+      label,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(GeneralSettingsPage),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(label, findsOneWidget);
+
+    final input = find.byWidgetPredicate(
+      (widget) =>
+          widget is IdeInputBox &&
+          widget.semanticsLabel == 'Git commit message rules',
+    );
+    expect(input, findsOneWidget);
+
+    const rules = 'Use Chinese.\nPrefix with emoji.';
+    await tester.enterText(
+      find.descendant(of: input, matching: find.byType(EditableText)),
+      rules,
+    );
+    await tester.pump();
+    // Blur by tapping the label above the input so onSubmitted fires.
+    await tester.tap(label);
+    await settle(
+      tester,
+      () => files.settings[CommitMessagePromptSetting.settingKey] == rules,
+    );
+    await tester.pump();
+    expect(CommitMessagePromptSetting.current(), rules);
+    expect(
+      File(files.settings.path).readAsStringSync(),
+      contains('"git.commitMessagePrompt"'),
+    );
+
+    final reset = find.text('Reset');
+    expect(reset, findsOneWidget);
+    await tester.tap(reset);
+    await settle(
+      tester,
+      () => !files.settings.values.containsKey(
+        CommitMessagePromptSetting.settingKey,
+      ),
+    );
+    await tester.pump();
+    expect(CommitMessagePromptSetting.current(), '');
+    expect(find.text('Reset'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }

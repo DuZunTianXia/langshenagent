@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart'
     show AgentPaths, ForeignBrief, SessionStore, newUuid;
@@ -34,6 +35,8 @@ class AgyLaunchOptions {
     this.directories = const [],
     this.folderInstructions = true,
     this.instructions,
+    this.ownPrompt = false,
+    this.approvesAll = false,
     this.sdkServers = const [],
     this.flagSettings = const {},
     this.baseEnvironment,
@@ -55,6 +58,8 @@ class AgyLaunchOptions {
         ],
         folderInstructions: json['folderInstructions'] as bool? ?? true,
         instructions: json['instructions'] as String?,
+        ownPrompt: json['ownPrompt'] as bool? ?? false,
+        approvesAll: json['approvesAll'] as bool? ?? false,
         sdkServers: [
           for (final s in json['sdkServers'] as List? ?? const []) '$s',
         ],
@@ -82,6 +87,8 @@ class AgyLaunchOptions {
   final List<String> directories;
   final bool folderInstructions;
   final String? instructions;
+  final bool ownPrompt;
+  final bool approvesAll;
   final List<String> sdkServers;
   final Map<String, Object?> flagSettings;
   final Map<String, String>? baseEnvironment;
@@ -99,6 +106,8 @@ class AgyLaunchOptions {
     if (directories.isNotEmpty) 'directories': directories,
     'folderInstructions': folderInstructions,
     if (instructions != null) 'instructions': instructions,
+    if (ownPrompt) 'ownPrompt': true,
+    if (approvesAll) 'approvesAll': true,
     if (sdkServers.isNotEmpty) 'sdkServers': sdkServers,
     if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
     if (baseEnvironment != null) 'baseEnvironment': baseEnvironment,
@@ -147,6 +156,11 @@ The chat renders GitHub-flavored Markdown, and also:
 - Images: ![alt](path/to/shot.png) shows a local image inline. If the path contains spaces, wrap it in angle brackets: ![alt](</Users/me/My Project/shot.png>).
 - Folding: <details><summary>Title</summary> … </details>, the tags on lines of their own, folds long logs or output away.
 Use them where they make the answer clearer (a diagram for a flow or a structure, math for a formula), not as decoration. Other HTML shows as text.
+
+Writing style:
+- Keep lists flat (at most one level; never nest bullet or numbered lists). To group items, use a heading (###) or a short bold lead-in followed by a flat list—never put sub-bullets under a bullet or use filenames as parent list items.
+- Use inline code (backticks) sparingly: only for commands, config keys, or exact identifiers that need to be distinguished, not for every term or full function signatures with parameter lists.
+- Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 }
 
@@ -164,6 +178,7 @@ class AgyTransportCore {
     String? brainDir,
   }) : _brainDir = brainDir ?? options.brainDir {
     _mode = options.permissionMode ?? 'default';
+    if (_mode != 'plan') _modeBeforePlan = _mode;
     _model = options.model;
     _effort = options.effort;
     _sdkServers = [...options.sdkServers];
@@ -256,7 +271,7 @@ class AgyTransportCore {
     final id = options.resume ?? newUuid();
     final file = AgentPaths.from(environment).sessionFile(options.cwd, id);
     final store = options.resume != null && File(file).existsSync()
-        ? SessionStore.resume(
+        ? await SessionStore.resumeAsync(
             sessionId: id,
             cwd: options.cwd,
             file: file,
@@ -297,6 +312,10 @@ class AgyTransportCore {
   late final ControlChannel _kernel = ControlChannel(_emit);
 
   late String _mode;
+  String? _modeBeforePlan;
+  String? _currentAcpMode;
+  String? _pendingAcpMode;
+  Future<void>? _modeSync;
   String? _model;
   String? _effort;
   List<String> _sdkServers = const [];
@@ -342,12 +361,14 @@ class AgyTransportCore {
         if (request['sdkMcpServers'] case final List<Object?> servers) {
           _sdkServers = [for (final name in servers) '$name'];
         }
+        await _ensureBriefAsync(prepareAutoMemory: false);
+        if (_closed) return;
         _respond(id, {
           'commands': _commandList,
           'models': const [],
           'current_permission_mode': _mode,
         });
-        _watchSwarm();
+        _watchSwarm(asyncInit: true);
       case 'set_model':
         _model = switch (request['model']) {
           final String model when model.isNotEmpty && model != 'default' =>
@@ -368,7 +389,11 @@ class AgyTransportCore {
           'applied': {'model': _model, 'effort': _effort},
         });
       case 'set_permission_mode':
-        _mode = request['mode'] as String? ?? _mode;
+        final nextMode = request['mode'] as String? ?? _mode;
+        _setLocalMode(nextMode);
+        if (_open && _connection != null && _agySession != null) {
+          await _applyAcpMode();
+        }
         _respond(id, {'mode': _mode});
       case 'interrupt':
         _respond(id);
@@ -401,6 +426,8 @@ class AgyTransportCore {
           'title': title,
         });
       case 'get_context_usage':
+        await _ensureBriefAsync(prepareAutoMemory: false);
+        if (_closed) return;
         _respond(id, _contextUsage());
       case 'rewind_conversation':
         _respond(id, await _rewind(request));
@@ -442,11 +469,16 @@ class AgyTransportCore {
           .toList();
 
   /// The user's message [uuid] kept, and told as taken up.
-  void _takeUp(String uuid, List<Map<String, Object?>> content) {
+  void _takeUp(
+    String uuid,
+    List<Map<String, Object?>> content, {
+    bool localOnly = false,
+  }) {
     final entry = _store.append({
       'type': 'user',
       'message': {'role': 'user', 'content': content},
       'uuid': uuid,
+      if (localOnly) 'agyLocalOnly': true,
     });
     _emit({
       'type': 'user',
@@ -504,6 +536,12 @@ class AgyTransportCore {
     }
     final uuid = message['uuid'] as String? ?? newUuid();
     final content = _contentOf(message);
+    // Never steer `/compact` or `/plan` into an active turn: they need their
+    // own turn so mode switches, compacting status, and boundaries emit cleanly.
+    final slashName = _slashCommandIn(content)?.name;
+    if (slashName == 'compact' || slashName == 'plan') {
+      return false;
+    }
     _closeOpen();
     _takeUp(uuid, content);
     turn
@@ -528,8 +566,21 @@ class AgyTransportCore {
   Future<void> _run(Map<String, Object?> message) async {
     final uuid = message['uuid'] as String? ?? newUuid();
     final turn = _turn = _Turn(uuid);
+    _lastUsed = DateTime.now();
     _idleTimer?.cancel();
     final content = _contentOf(message);
+    final slash = _slashCommandIn(content);
+    final isCompact = slash?.name == 'compact';
+    final isPlanSlash = slash?.name == 'plan';
+    final hasImages = content.any((block) => block['type'] == 'image');
+    final isBarePlan = isPlanSlash && slash!.args.isEmpty && !hasImages;
+    turn.compacting = isCompact;
+    turn.startedWithPlanSlash = isPlanSlash;
+    final enteredPlanBySlash = isPlanSlash && _mode != 'plan';
+    if (enteredPlanBySlash) {
+      _setLocalMode('plan');
+    }
+    final preCompactUsed = _used;
     _emit({
       'type': 'system',
       'subtype': 'init',
@@ -544,11 +595,54 @@ class AgyTransportCore {
       'subtype': 'session_state_changed',
       'state': 'running',
     });
-    // What agy has not seen: the conversation as it was before this.
-    final before = [..._store.chain];
-    _takeUp(uuid, content);
+    // What agy has not seen: the conversation as it was before this,
+    // excluding local-only commands (such as bare `/plan`).
+    final before = [
+      for (final entry in _store.chain)
+        if (entry['agyLocalOnly'] != true) entry,
+    ];
+    _takeUp(uuid, content, localOnly: isBarePlan);
+    if (enteredPlanBySlash || isBarePlan) {
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
+    }
+    if (isBarePlan) {
+      if (_open && _connection != null && _agySession != null) {
+        await _applyAcpMode();
+      }
+      _turn = null;
+      final size = _size;
+      _emit({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': DateTime.now().difference(turn.begun).inMilliseconds,
+        'usage': const {
+          'input_tokens': 0,
+          'output_tokens': 0,
+          'cache_read_input_tokens': 0,
+          'cache_creation_input_tokens': 0,
+          'reasoning_tokens': 0,
+        },
+        if (_model case final model?)
+          'modelUsage': {
+            model: {'contextWindow': ?size},
+          },
+      });
+      _emit({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'idle',
+      });
+      _idleSoon();
+      _next();
+      return;
+    }
+    if (isCompact) {
+      _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
+    }
     String? error;
     String? stopReason;
+    var preCheckpoints = 0;
     var checked = DateTime.now();
     final watchdog = Timer.periodic(checkEvery, (_) {
       final now = DateTime.now();
@@ -566,14 +660,26 @@ class AgyTransportCore {
     });
     try {
       final session = await _session();
-      final handoff = handoffReminder(before, syncedUuid: _synced);
+      await _applyAcpMode();
+      preCheckpoints = (await _readMainCheckpointsAsync()).length;
+      if (_closed || _connection == null) {
+        throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+      }
+      final transcriptFile = _writeHandoffTranscript(session, before);
+      final sessionFile = switch (_store.file) {
+        final path? when File(path).existsSync() => path,
+        _ => null,
+      };
+      final handoff = handoffReminder(
+        before,
+        syncedUuid: _synced,
+        transcriptFile: transcriptFile,
+        sessionFile: sessionFile,
+      );
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': [
-          if (handoff != null) {'type': 'text', 'text': handoff},
-          ..._acpPrompt(content),
-        ],
+        'prompt': _acpPrompt(content, handoff: handoff),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -597,12 +703,36 @@ class AgyTransportCore {
       if (failure.closed) _dropConnection();
     } finally {
       watchdog.cancel();
+      if (isCompact) {
+        _emit({'type': 'system', 'subtype': 'status', 'status': null});
+      }
     }
     _closeOpen();
     final interrupted = turn.cancelled || stopReason == 'cancelled';
     _settleCalls(interrupted: interrupted || error != null);
     if (interrupted) {
       _appendUser('[Request interrupted by user]');
+    }
+    var compacted = false;
+    if (error == null && !interrupted) {
+      await _presentPlan(turn);
+      final postCheckpoints = await _readMainCheckpointsAsync();
+      if (_closed) {
+        _turn = null;
+        return;
+      }
+      final newCheckpoint = postCheckpoints.length > preCheckpoints
+          ? postCheckpoints.last
+          : null;
+      if (newCheckpoint != null ||
+          (isCompact && (_brainDir == null || !turn.emittedText))) {
+        compacted = true;
+        _recordCompaction(
+          trigger: isCompact ? 'manual' : 'auto',
+          beforeUsed: preCompactUsed ?? turn.compactingPreUsed,
+          summary: newCheckpoint,
+        );
+      }
     }
     if (error == null && _agySession != null) {
       _synced = _store.leaf;
@@ -617,6 +747,7 @@ class AgyTransportCore {
     }
     _turn = null;
     final size = _size;
+    final compactedOnly = isCompact && compacted && !turn.emittedText;
     _emit({
       'type': 'result',
       'subtype': interrupted || error != null
@@ -625,13 +756,21 @@ class AgyTransportCore {
       'is_error': error != null,
       'result': ?error,
       'duration_ms': DateTime.now().difference(turn.begun).inMilliseconds,
-      'usage': {
-        'input_tokens': turn.inputTokens ?? _used ?? 0,
-        'output_tokens': turn.outputTokens ?? 0,
-        'cache_read_input_tokens': turn.cacheRead,
-        'cache_creation_input_tokens': turn.cacheWrite,
-        'reasoning_tokens': turn.thought,
-      },
+      'usage': compactedOnly
+          ? const {
+              'input_tokens': 0,
+              'output_tokens': 0,
+              'cache_read_input_tokens': 0,
+              'cache_creation_input_tokens': 0,
+              'reasoning_tokens': 0,
+            }
+          : {
+              'input_tokens': turn.inputTokens ?? _used ?? 0,
+              'output_tokens': turn.outputTokens ?? 0,
+              'cache_read_input_tokens': turn.cacheRead,
+              'cache_creation_input_tokens': turn.cacheWrite,
+              'reasoning_tokens': turn.thought,
+            },
       if (_model case final model?)
         'modelUsage': {
           model: {'contextWindow': ?size},
@@ -646,11 +785,49 @@ class AgyTransportCore {
     _next();
   }
 
-  /// [content] (Claude's blocks) as ACP's.
-  static List<Map<String, Object?>> _acpPrompt(
+  static final _slashCommandPattern = RegExp(
+    r'^/([A-Za-z0-9][A-Za-z0-9:_-]*)(?:\s+([\s\S]*))?$',
+  );
+
+  static bool _isSystemReminderText(String text) =>
+      text.trimLeft().startsWith('<system-reminder>');
+
+  /// Parses a leading `/command` from [text] (trimmed left), returning its
+  /// lowercase name (without `/`) and trimmed remainder, or null when [text]
+  /// is not a slash command (e.g. plain prose or a path like `/Users/a/b`).
+  static ({String name, String args})? _parseSlashCommand(String text) {
+    final trimmed = text.trimLeft();
+    if (!trimmed.startsWith('/')) return null;
+    final match = _slashCommandPattern.firstMatch(trimmed);
+    if (match == null) return null;
+    return (
+      name: match.group(1)!.toLowerCase(),
+      args: (match.group(2) ?? '').trim(),
+    );
+  }
+
+  /// Finds the user's leading slash command text block in [content] (always
+  /// the last non-reminder text block in Claude Code's content array), or null
+  /// when the message is not a slash command.
+  static ({int index, String name, String args, String text})? _slashCommandIn(
     List<Map<String, Object?>> content,
-  ) => [
-    for (final block in content)
+  ) {
+    for (var i = content.length - 1; i >= 0; i--) {
+      final block = content[i];
+      if (block['type'] != 'text') continue;
+      final text = block['text'];
+      if (text is! String) continue;
+      final trimmed = text.trim();
+      if (trimmed.isEmpty) continue;
+      if (_isSystemReminderText(trimmed)) continue;
+      final parsed = _parseSlashCommand(trimmed);
+      if (parsed == null) return null;
+      return (index: i, name: parsed.name, args: parsed.args, text: trimmed);
+    }
+    return null;
+  }
+
+  static Map<String, Object?>? _acpBlock(Map<String, Object?> block) =>
       switch (block) {
         {'type': 'text', 'text': final String text} => {
           'type': 'text',
@@ -666,8 +843,207 @@ class AgyTransportCore {
         } =>
           {'type': 'image', 'mimeType': type, 'data': data},
         _ => null,
+      };
+
+  /// [content] (Claude's blocks) as ACP's, with optional [handoff] reminder.
+  ///
+  /// Claude Code expects the user's text last (after `<system-reminder>` notes
+  /// and `[Image #N]` labels), whereas `agy acp` concatenates text blocks in
+  /// order and only triggers a slash command (`/compact`, `/plan`, `/swarm`,
+  /// `/goal`, `/grill-me`, built-in skills, …) when `<USER_REQUEST>` starts
+  /// with `/<command>`. For slash commands, the command block is placed first
+  /// with `\n`-separated trailing blocks; for `/compact`, synthetic
+  /// `<system-reminder>` notes are dropped so `agy` does not treat them as
+  /// compaction instructions or run an unwanted follow-up reply.
+  static List<Map<String, Object?>> _acpPrompt(
+    List<Map<String, Object?>> content, {
+    String? handoff,
+  }) {
+    final slash = _slashCommandIn(content);
+    if (slash == null) {
+      return [
+        if (handoff != null) {'type': 'text', 'text': handoff},
+        for (final block in content) ?_acpBlock(block),
+      ];
+    }
+
+    final out = <Map<String, Object?>>[
+      {'type': 'text', 'text': slash.text},
+    ];
+    void appendText(String text) {
+      if (text.isEmpty) return;
+      out.add({
+        'type': 'text',
+        'text': text.startsWith('\n') ? text : '\n$text',
+      });
+    }
+
+    if (handoff != null) {
+      appendText(handoff);
+    }
+    final isCompact = slash.name == 'compact';
+    for (var i = 0; i < content.length; i++) {
+      if (i == slash.index) continue;
+      final block = content[i];
+      if (block['type'] == 'text') {
+        final text = block['text'];
+        if (text is! String || text.isEmpty) continue;
+        if (isCompact && _isSystemReminderText(text)) continue;
+        appendText(text);
+      } else if (_acpBlock(block) case final mapped?) {
+        out.add(mapped);
+      }
+    }
+    return out;
+  }
+
+  /// Writes a lossless Markdown transcript of the unseen active-branch history
+  /// into `<brainDir>/<agySessionId>/scratch/handoff-<n>.md` so Antigravity
+  /// can read any complete tool call input, tool result, or omitted turn on
+  /// demand without extra permissions. Returns the written path, or null when
+  /// there is nothing to hand off or `_brainDir` is unavailable.
+  String? _writeHandoffTranscript(
+    String agySessionId,
+    List<Map<String, Object?>> before,
+  ) {
+    final brainDir = _brainDir;
+    if (brainDir == null || brainDir.isEmpty) return null;
+    final markdown = handoffTranscript(before, syncedUuid: _synced);
+    if (markdown == null) return null;
+    try {
+      final scratch = Directory(p.join(brainDir, agySessionId, 'scratch'));
+      scratch.createSync(recursive: true);
+      var index = 1;
+      while (File(p.join(scratch.path, 'handoff-$index.md')).existsSync()) {
+        index++;
+      }
+      final file = File(p.join(scratch.path, 'handoff-$index.md'));
+      file.writeAsStringSync(markdown);
+      return file.path;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// Byte delta threshold above which [_readMainCheckpointsAsync] offloads
+  /// incremental transcript reading and JSONL decoding to [Isolate.run].
+  @visibleForTesting
+  static int mainTranscriptIsolateThresholdBytes = 128 * 1024;
+
+  /// All `CHECKPOINT` compaction summaries written by `agy` in the current
+  /// session's local `transcript.jsonl`, read incrementally by byte offset and
+  /// offloaded to [Isolate.run] when the unread delta exceeds
+  /// [mainTranscriptIsolateThresholdBytes].
+  Future<List<String>> _readMainCheckpointsAsync() async {
+    final file = _mainTranscriptFile();
+    if (file == null) return const [];
+    final pendingBytes = _mainTranscript.pendingBytesFor(file);
+    if (pendingBytes >= mainTranscriptIsolateThresholdBytes) {
+      final startPath = _mainTranscript.path;
+      final startOffset = _mainTranscript.offset;
+      final startSize = _mainTranscript.size;
+      final stateCopy = _mainTranscript;
+      final filePath = file.path;
+      _mainTranscriptIsolateOffloadCount++;
+      try {
+        final res = await _syncMainTranscriptAsideAsync(filePath, stateCopy);
+        if (_closed) return const [];
+        if (_mainTranscript.path == startPath &&
+            _mainTranscript.offset == startOffset &&
+            _mainTranscript.size == startSize &&
+            _mainTranscriptFile()?.path == filePath) {
+          _mainTranscript = res.state;
+          if (res.wasReset) _claimedTranscriptSteps.clear();
+          return _mainTranscript.effectiveCheckpoints();
+        }
+      } on Object {
+        if (_closed) return const [];
+      }
+    }
+    if (_mainTranscript.syncFromFile(file)) {
+      _claimedTranscriptSteps.clear();
+    }
+    return _mainTranscript.effectiveCheckpoints();
+  }
+
+  /// Emits (and, when [summary] is available, persists) a `compact_boundary`
+  /// after `agy` compacts the conversation.
+  void _recordCompaction({
+    required String trigger,
+    required int? beforeUsed,
+    String? summary,
+  }) {
+    final int? afterUsed;
+    if (beforeUsed != null && beforeUsed > 0 && summary != null) {
+      final breakdown = _contextUsage(used: beforeUsed);
+      final categories = breakdown['categories'] as List? ?? const [];
+      var base = 0;
+      for (final category in categories) {
+        if (category
+            case {
+              'kind': 'used',
+              'name': final String name,
+              'tokens': final int tokens,
+            }
+            when name != 'Messages') {
+          base += tokens;
+        }
+      }
+      final estimated = base + agyTokens(summary);
+      afterUsed = estimated > 0 && estimated < beforeUsed ? estimated : null;
+    } else {
+      afterUsed = null;
+    }
+    _handedOff = 0;
+    if (afterUsed != null) {
+      _used = afterUsed;
+    }
+    String? boundaryUuid;
+    // Only write compact_boundary into SessionStore when we also have the
+    // checkpoint summary to follow it; otherwise switching back to Claude
+    // Code / bao_agent would resume after the boundary with an empty context.
+    if (summary != null) {
+      final boundary = _store.append({
+        'type': 'system',
+        'subtype': 'compact_boundary',
+        'content': 'Conversation compacted',
+        'isMeta': false,
+        'level': 'info',
+        'parentUuid': null,
+        'logicalParentUuid': _store.leaf,
+        'compactMetadata': {
+          'trigger': trigger,
+          if (beforeUsed != null && beforeUsed > 0) 'preTokens': beforeUsed,
+          if (_size != null && _size! > 0) 'contextWindow': _size,
+        },
+      });
+      boundaryUuid = boundary['uuid'] as String?;
+      _store.append({
+        'type': 'user',
+        'message': {'role': 'user', 'content': summary},
+        'isCompactSummary': true,
+        'isVisibleInTranscriptOnly': true,
+      });
+    }
+    _emit({
+      'type': 'system',
+      'subtype': 'compact_boundary',
+      'compact_metadata': {
+        'trigger': trigger,
+        if (beforeUsed != null && beforeUsed > 0) 'pre_tokens': beforeUsed,
+        'post_tokens': ?afterUsed,
+        if (_size != null && _size! > 0) 'context_window': _size,
       },
-  ].nonNulls.toList();
+      'uuid': boundaryUuid ?? newUuid(),
+    });
+    if (afterUsed != null) {
+      _emit({
+        'type': 'system',
+        'subtype': 'context_usage',
+        'usage': _contextUsage(),
+      });
+    }
+  }
 
   static String _said(String message, Object? data) => switch (data) {
     final String detail when detail.isNotEmpty => '$message: $detail',
@@ -745,15 +1121,86 @@ class AgyTransportCore {
   @visibleForTesting
   static Duration bgTaskPollInterval = const Duration(milliseconds: 600);
 
+  /// Idle flush delay for an open text/thinking block while background tasks
+  /// keep the current `session/prompt` open without emitting `message_stop`.
+  @visibleForTesting
+  static Duration bgBlockIdleFlushDelay = const Duration(milliseconds: 1500);
+
   Timer? _bgPollTimer;
-  DateTime? _mainTranscriptMtime;
-  int? _mainTranscriptSize;
-  List<_MainTranscriptEntry> _mainTranscriptEntries = const [];
+  Timer? _blockIdleTimer;
+  int _flushedTextPlannerStep = -1;
+  _MainTranscriptState _mainTranscript = _MainTranscriptState();
+
+  bool get _hasBackgroundWork =>
+      _bgCommands.isNotEmpty || _activeSubagentTasks.isNotEmpty;
+
+  void _scheduleBgBlockIdleFlush() {
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
+    if (_closed || _block == null || !_hasBackgroundWork) return;
+    _blockIdleTimer = Timer(bgBlockIdleFlushDelay, () {
+      _blockIdleTimer = null;
+      if (!_closed && _block != null && _hasBackgroundWork) {
+        _closeOpen();
+      }
+    });
+  }
+
+  void _flushCompletedPlannerBlock() {
+    final block = _block;
+    if (block == null || block.kind != _BlockKind.text || !_hasBackgroundWork) {
+      return;
+    }
+    final step = _mainTranscript.completedTextPlannerStep;
+    final content = _mainTranscript.completedTextPlannerContent;
+    if (step <= _flushedTextPlannerStep || content == null) return;
+    final buffered = block.text.toString().trim();
+    if (buffered.isEmpty) return;
+    if (content.trim() == buffered || content.contains(buffered)) {
+      _flushedTextPlannerStep = step;
+      _closeOpen();
+    }
+  }
+
   final Set<int> _claimedTranscriptSteps = {};
+  int _mainTranscriptIsolateOffloadCount = 0;
+  int _subagentIsolateOffloadCount = 0;
+  int _subagentBytesReadCount = 0;
+
+  /// Cumulative bytes read from the main session's `transcript.jsonl` (for
+  /// tests verifying incremental byte-offset reading).
+  @visibleForTesting
+  int get mainTranscriptBytesReadCount => _mainTranscript.totalBytesRead;
+
+  /// Number of times main transcript reading offloaded to [Isolate.run]
+  /// (for tests).
+  @visibleForTesting
+  int get mainTranscriptIsolateOffloadCount =>
+      _mainTranscriptIsolateOffloadCount;
+
+  /// Number of times subagent transcript polling offloaded to [Isolate.run]
+  /// (for tests).
+  @visibleForTesting
+  int get subagentIsolateOffloadCount => _subagentIsolateOffloadCount;
+
+  /// Cumulative bytes read across subagent transcript watchers (for tests).
+  @visibleForTesting
+  int get subagentBytesReadCount => _subagentBytesReadCount;
 
   /// How often a non-swarm subagent's `transcript.jsonl` is polled for changes.
   @visibleForTesting
   static Duration subagentPollInterval = const Duration(milliseconds: 1200);
+
+  /// Unread byte delta threshold above which a subagent transcript poll
+  /// offloads reading and parsing to [Isolate.run].
+  @visibleForTesting
+  static int subagentIsolateThresholdBytes = 64 * 1024;
+
+  /// Maximum file size read synchronously in [_finish] to compute Edit patch
+  /// line offsets or capture plan artifact text. Larger files skip the sync
+  /// read and fall back cleanly.
+  @visibleForTesting
+  static int maxFinishReadBytes = 512 * 1024;
 
   /// Consecutive unchanged polls after a subagent stops working before its
   /// watcher is torn down.
@@ -779,8 +1226,17 @@ class AgyTransportCore {
   );
 
   static final _childCallConvPrefix = RegExp(
-    r'^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})_',
+    r'^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})[:/_]',
   );
+
+  /// Whether [acpCallId] belongs to a child conversation (swarm worker or
+  /// subagent) rather than the main coordinator session.
+  bool _isChildCallId(String? acpCallId) {
+    if (acpCallId == null) return false;
+    final match = _childCallConvPrefix.firstMatch(acpCallId);
+    if (match == null) return false;
+    return match.group(1) != _agySession;
+  }
 
   static final _bgTaskIdPattern = RegExp(
     r'background task with task id:\s*([^\s"]+)',
@@ -819,13 +1275,11 @@ class AgyTransportCore {
     }
   }
 
-  /// Refreshes parsed entries from the main session's local Antigravity
-  /// `transcript.jsonl` when its mtime/size changes.
-  List<_MainTranscriptEntry> _readMainTranscript({bool force = false}) {
+  File? _mainTranscriptFile() {
     final brainDir = _brainDir;
     final session = _agySession;
-    if (brainDir == null || session == null) return const [];
-    final file = File(
+    if (brainDir == null || session == null) return null;
+    return File(
       p.join(
         brainDir,
         session,
@@ -834,79 +1288,18 @@ class AgyTransportCore {
         'transcript.jsonl',
       ),
     );
-    final FileStat stat;
-    try {
-      stat = file.statSync();
-    } on FileSystemException {
-      return _mainTranscriptEntries;
-    }
-    if (stat.type == FileSystemEntityType.notFound) return const [];
-    if (!force &&
-        _mainTranscriptMtime == stat.modified &&
-        _mainTranscriptSize == stat.size) {
-      return _mainTranscriptEntries;
-    }
-    final String content;
-    try {
-      content = file.readAsStringSync();
-    } on FileSystemException {
-      return _mainTranscriptEntries;
-    }
-    _mainTranscriptMtime = stat.modified;
-    _mainTranscriptSize = stat.size;
-    _mainTranscriptEntries = _parseMainTranscriptEntries(content);
-    return _mainTranscriptEntries;
   }
 
-  static List<_MainTranscriptEntry> _parseMainTranscriptEntries(
-    String content,
-  ) {
-    final entries = <_MainTranscriptEntry>[];
-    final pending = <({String name, Map<String, Object?> args})>[];
-    for (final rawLine in const LineSplitter().convert(content)) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-      final Object? decoded;
-      try {
-        decoded = jsonDecode(line);
-      } on FormatException {
-        continue;
-      }
-      if (decoded is! Map<Object?, Object?>) continue;
-      final type = decoded['type'] as String? ?? '';
-      if (type == 'PLANNER_RESPONSE') {
-        final calls = decoded['tool_calls'];
-        if (calls is List) {
-          for (final rawCall in calls) {
-            if (rawCall is! Map<Object?, Object?>) continue;
-            final name = rawCall['name'] as String? ?? '';
-            final rawArgs = rawCall['args'];
-            final args = <String, Object?>{};
-            if (rawArgs is Map<Object?, Object?>) {
-              for (final e in rawArgs.entries) {
-                args['${e.key}'] = _decodeTranscriptArg(e.value);
-              }
-            }
-            pending.add((name: name, args: args));
-          }
-        }
-      } else if (type == 'GENERIC') {
-        final paired = pending.isNotEmpty ? pending.removeAt(0) : null;
-        final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
-        final status = decoded['status'] as String? ?? '';
-        final rawText = decoded['content'] as String? ?? '';
-        entries.add(
-          _MainTranscriptEntry(
-            stepIndex: stepIndex,
-            status: status,
-            toolName: paired?.name ?? '',
-            args: paired?.args ?? const {},
-            cleanContent: _stripTranscriptTimestamps(rawText),
-          ),
-        );
-      }
+  /// Incrementally refreshes parsed entries from the main session's local
+  /// Antigravity `transcript.jsonl`, reading only newly appended bytes from the
+  /// last committed byte offset and resetting only on truncation/rewrite.
+  List<_MainTranscriptEntry> _readMainTranscript() {
+    final file = _mainTranscriptFile();
+    if (file == null) return const [];
+    if (_mainTranscript.syncFromFile(file)) {
+      _claimedTranscriptSteps.clear();
     }
-    return entries;
+    return _mainTranscript.effectiveEntries();
   }
 
   static Object? _decodeTranscriptArg(Object? value) {
@@ -950,8 +1343,9 @@ class AgyTransportCore {
         final expected =
             '${call.acp.input['CommandLine'] ?? call.acp.input['command'] ?? ''}'
                 .trim();
-        final actual = '${entry.args['CommandLine'] ?? entry.args['command'] ?? ''}'
-            .trim();
+        final actual =
+            '${entry.args['CommandLine'] ?? entry.args['command'] ?? ''}'
+                .trim();
         if (expected.isNotEmpty && actual.isNotEmpty) {
           return expected == actual;
         }
@@ -959,12 +1353,16 @@ class AgyTransportCore {
       case 'manage_task':
         final action = '${call.acp.input['Action'] ?? ''}'.trim();
         final entryAction = '${entry.args['Action'] ?? ''}'.trim();
-        if (action.isNotEmpty && entryAction.isNotEmpty && action != entryAction) {
+        if (action.isNotEmpty &&
+            entryAction.isNotEmpty &&
+            action != entryAction) {
           return false;
         }
         final taskId = '${call.acp.input['TaskId'] ?? ''}'.trim();
         final entryTaskId = '${entry.args['TaskId'] ?? ''}'.trim();
-        if (taskId.isNotEmpty && entryTaskId.isNotEmpty && taskId != entryTaskId) {
+        if (taskId.isNotEmpty &&
+            entryTaskId.isNotEmpty &&
+            taskId != entryTaskId) {
           return false;
         }
         return true;
@@ -1022,24 +1420,33 @@ class AgyTransportCore {
   }
 
   /// Resolves the parent subagent / swarm worker `tool_use_id` for an
-  /// ACP-forwarded child tool call whose id is prefixed with `<convId>_`.
+  /// ACP-forwarded child tool call whose id is prefixed with `<convId>[:/_]`.
   String? _parentToolUseIdFor(String acpCallId) {
     final match = _childCallConvPrefix.firstMatch(acpCallId);
     if (match == null) return null;
     final convId = match.group(1)!;
     if (convId == _agySession) return null;
     if (_convToSubagentToolUseId[convId] case final parent?) return parent;
-    if (_swarm case final swarm?) {
-      for (final member in swarm.members) {
-        if (member.conversationId == convId) {
-          return 'swarm-worker:${member.name}';
+    String? swarmParent() {
+      if (_swarm case final swarm?) {
+        for (final member in swarm.members) {
+          if (member.conversationId == convId) {
+            return 'swarm-worker:${member.name}';
+          }
         }
       }
+      return null;
     }
+
+    if (swarmParent() case final parent?) return parent;
+    // Race guard: a newly spawned swarm worker may run its first tool before
+    // the periodic SwarmWatcher poll reads members.json. Refresh synchronously.
+    _swarmWatcher?.checkNow();
+    if (swarmParent() case final parent?) return parent;
     // Race guard: child call may arrive just before invoke_subagent finishes
     // or before its transcript line is claimed. Refresh from main transcript
     // first, else bind if there is a single unbound invoke_subagent call.
-    final entries = _readMainTranscript(force: true);
+    final entries = _readMainTranscript();
     for (final entry in entries) {
       if (entry.toolName != 'invoke_subagent' &&
           entry.toolName != 'start_subagent') {
@@ -1069,7 +1476,10 @@ class AgyTransportCore {
       _bindSubagentConv(unbound.single, convId);
       return unbound.single.claudeId;
     }
-    return null;
+    // Never leak a foreign-conversation child tool call onto the main timeline
+    // with parent_tool_use_id == null (e.g. a worker-spawned helper or a
+    // freshly spawned worker before members.json flushes).
+    return 'subagent:$convId';
   }
 
   void _bindSubagentConv(_Call call, String convId) {
@@ -1077,7 +1487,8 @@ class AgyTransportCore {
     _subagentConvIds[call.claudeId] = convId;
     _convToSubagentToolUseId[convId] = call.claudeId;
     if (!call.acp.failed && !_activeSubagentTasks.containsKey(call.claudeId)) {
-      final desc = '${call.input['description'] ?? call.acp.summary ?? 'Subagent'}';
+      final desc =
+          '${call.input['description'] ?? call.acp.summary ?? 'Subagent'}';
       _activeSubagentTasks[call.claudeId] = _SubagentTaskState(
         toolUseId: call.claudeId,
         convId: convId,
@@ -1094,6 +1505,7 @@ class AgyTransportCore {
       });
     }
     _watchSubagentTranscript(call.claudeId, convId);
+    _scheduleBgBlockIdleFlush();
   }
 
   void _settleSubagentTask(
@@ -1123,7 +1535,7 @@ class AgyTransportCore {
 
   void _ensureBgCommandPolling() {
     final hasRunningBash = _calls.values.any(
-      (c) => c.told && !c.done && c.name == 'Bash',
+      (c) => c.told && !c.done && c.parentToolUseId == null && c.name == 'Bash',
     );
     if (!hasRunningBash && _bgCommands.isEmpty) {
       _bgPollTimer?.cancel();
@@ -1144,7 +1556,8 @@ class AgyTransportCore {
     }
     final runningBash = [
       for (final c in _calls.values)
-        if (c.told && !c.done && c.name == 'Bash') c,
+        if (c.told && !c.done && c.parentToolUseId == null && c.name == 'Bash')
+          c,
     ];
     if (runningBash.isEmpty) {
       _bgPollTimer?.cancel();
@@ -1180,13 +1593,10 @@ class AgyTransportCore {
       if (agyTaskId == null && !isDaemon) continue;
       _registerBgCommand(call, agyTaskId: agyTaskId, logPath: logPath);
     }
+    _flushCompletedPlannerBlock();
   }
 
-  void _registerBgCommand(
-    _Call call, {
-    String? agyTaskId,
-    String? logPath,
-  }) {
+  void _registerBgCommand(_Call call, {String? agyTaskId, String? logPath}) {
     final existing = _bgCommands[call.claudeId];
     if (existing != null) {
       if (agyTaskId != null && existing.agyTaskId == null) {
@@ -1217,6 +1627,20 @@ class AgyTransportCore {
     );
     _bgCommands[call.claudeId] = bg;
     if (agyTaskId != null) _agyBgTaskIdToCall[agyTaskId] = call.claudeId;
+    if (!call.done && !call.bgResultSent) {
+      call
+        ..bgResultSent = true
+        ..bgTaskId = taskId;
+      final bgContent = logPath != null
+          ? 'Command running in background with ID: $taskId. '
+                'Output is being written to: $logPath'
+          : 'Command running in background with ID: $taskId.';
+      _result(
+        call,
+        bgContent,
+        structured: {'backgroundTaskId': taskId, 'outputFile': ?logPath},
+      );
+    }
     _emit({
       'type': 'system',
       'subtype': 'task_started',
@@ -1228,7 +1652,27 @@ class AgyTransportCore {
       'stoppable': false,
       'output_file': ?logPath,
     });
+    _scheduleBgBlockIdleFlush();
     _drainSteerableQueued();
+  }
+
+  void _persistBgTaskNotification({
+    required String taskId,
+    required String toolUseId,
+    required String status,
+    String? summary,
+  }) {
+    final safeResult = (summary ?? '').replaceAll('</result>', '<\\/result>');
+    final buf = StringBuffer()
+      ..writeln('<task-notification>')
+      ..writeln('<task-id>$taskId</task-id>')
+      ..writeln('<tool-use-id>$toolUseId</tool-use-id>')
+      ..writeln('<status>$status</status>');
+    if (safeResult.isNotEmpty) {
+      buf.writeln('<result>$safeResult</result>');
+    }
+    buf.write('</task-notification>');
+    _appendUser(buf.toString());
   }
 
   void _settleBgCommand(
@@ -1294,6 +1738,9 @@ class AgyTransportCore {
       pollInterval: subagentPollInterval,
       idlePollsToStop: subagentIdlePollsToStop,
       missingPollsToStop: subagentMissingPollsToStop,
+      isolateThresholdBytes: subagentIsolateThresholdBytes,
+      onIsolateOffload: () => _subagentIsolateOffloadCount++,
+      onBytesRead: (bytes) => _subagentBytesReadCount += bytes,
       onSteps: (steps, isWorking) {
         if (_closed) return;
         _emit({
@@ -1387,9 +1834,7 @@ class AgyTransportCore {
     for (final m in swarm.members) {
       if (m.role == SwarmMemberRole.coordinator || !m.isWorking) continue;
       if (m.conversationId.isNotEmpty) {
-        _connection?.notify('session/cancel', {
-          'sessionId': m.conversationId,
-        });
+        _connection?.notify('session/cancel', {'sessionId': m.conversationId});
       }
       _swarmWatcher?.markStopped(m.name);
       any = true;
@@ -1478,8 +1923,44 @@ class AgyTransportCore {
   /// worker transcripts from a previous dead process as still working).
   DateTime _processBornAt = DateTime.now();
 
+  /// Last time this session started or handled a turn, used for LRU eviction
+  /// when live `agy acp` processes reach [maxLiveProcesses].
+  DateTime _lastUsed = DateTime.now();
+
+  bool get _hasActiveConnection => _connection != null && !_connection!.done;
+
+  bool get _idleEvictable =>
+      _hasActiveConnection &&
+      _turn == null &&
+      _starting == null &&
+      !_calls.values.any((c) => c.acp.running) &&
+      !(_swarm?.hasActiveWorkers ?? false);
+
+  void _evictIfNeeded() {
+    final limit = maxLiveProcesses;
+    if (limit <= 0) return;
+    final others = [
+      for (final other in _running.values)
+        if (!identical(other, this) && other._hasActiveConnection) other,
+    ];
+    if (others.length < limit) return;
+    final evictable = [
+      for (final other in others)
+        if (other._idleEvictable) other,
+    ]..sort((a, b) => a._lastUsed.compareTo(b._lastUsed));
+    var liveCount = others.length;
+    for (final victim in evictable) {
+      if (liveCount < limit) break;
+      victim._idleTimer?.cancel();
+      victim._dropConnection();
+      liveCount--;
+    }
+  }
+
   Future<String> _startSession() async {
     _dropConnection();
+    _lastUsed = DateTime.now();
+    _evictIfNeeded();
     _processBornAt = DateTime.now();
     final transport = await _runtime.start(options.cwd);
     final connection = _connection = AcpConnection(
@@ -1500,6 +1981,7 @@ class AgyTransportCore {
         'additionalDirectories': options.directories,
     };
     var resumed = false;
+    Map<String, Object?>? sessionInfo;
     if ((_agySession, _synced) case (final id?, final synced?)
         when _onChain(synced)) {
       try {
@@ -1507,6 +1989,7 @@ class AgyTransportCore {
           ...base,
           'sessionId': id,
         });
+        sessionInfo = resumedInfo;
         _updateCommands(resumedInfo);
         resumed = true;
       } on AcpError catch (error) {
@@ -1523,6 +2006,7 @@ class AgyTransportCore {
           },
         },
       });
+      sessionInfo = started;
       _agySession = started['sessionId'] as String?;
       _synced = null;
       _handedOff = 0;
@@ -1532,17 +2016,20 @@ class AgyTransportCore {
         throw const AcpError(-32603, 'Antigravity started no session');
       }
     }
+    _currentAcpMode =
+        _acpModeFromSession(sessionInfo) ?? _currentAcpMode ?? 'default';
     _open = true;
     _watchSwarm();
     await _applyOption('model', _model);
     await _applyOption('thought_level', _effort);
+    await _applyAcpMode();
     return _agySession!;
   }
 
   /// Watches `<brainDir>/<agySessionId>/.system_generated/swarm/` and pushes
   /// live snapshots to the kernel whenever the swarm roster, board, plan, or
   /// worker transcripts change.
-  void _watchSwarm() {
+  void _watchSwarm({bool asyncInit = false}) {
     final brainDir = _brainDir;
     final session = _agySession;
     if (_closed || brainDir == null || session == null) return;
@@ -1552,7 +2039,7 @@ class AgyTransportCore {
       return;
     }
     _swarmWatcher?.dispose();
-    _swarmWatcher = SwarmWatcher(
+    final watcher = SwarmWatcher(
       brainDir: brainDir,
       swarmId: session,
       activeSince: _processBornAt,
@@ -1565,39 +2052,256 @@ class AgyTransportCore {
           'swarm': snapshot.toJson(),
         });
       },
-    )..start();
+    );
+    _swarmWatcher = watcher;
+    if (asyncInit) {
+      watcher.startAsync();
+    } else {
+      watcher.start();
+    }
+  }
+
+  /// Short-TTL process-wide cache of [ForeignBrief] so switching conversations
+  /// does not re-scan every CLAUDE.md, rule, plugin, and SKILL.md YAML file on
+  /// the UI isolate.
+  static const _briefTtl = Duration(seconds: 10);
+  static const _maxCachedBriefs = 16;
+  static final Map<String, ({DateTime at, ForeignBrief brief})> _briefCache =
+      {};
+  static final Map<String, Future<ForeignBrief>> _briefInFlight = {};
+
+  @visibleForTesting
+  static void resetCachedBriefs() {
+    _briefCache.clear();
+    _briefInFlight.clear();
+  }
+
+  String _briefCacheKey() => jsonEncode([
+    _environment['CLAUDE_CONFIG_DIR'] ?? '',
+    _environment['HOME'] ?? _environment['USERPROFILE'] ?? '',
+    options.cwd,
+    options.directories,
+    options.folderInstructions,
+    options.flagSettings,
+  ]);
+
+  static ForeignBrief? _cachedBrief(String key) {
+    final hit = _briefCache[key];
+    if (hit == null) return null;
+    if (DateTime.now().difference(hit.at) > _briefTtl) {
+      _briefCache.remove(key);
+      return null;
+    }
+    return hit.brief;
+  }
+
+  static void _putCachedBrief(String key, ForeignBrief brief) {
+    _briefCache.remove(key);
+    _briefCache[key] = (at: DateTime.now(), brief: brief);
+    while (_briefCache.length > _maxCachedBriefs) {
+      _briefCache.remove(_briefCache.keys.first);
+    }
+  }
+
+  static ForeignBrief _computeForeignBrief({
+    required Map<String, String> environment,
+    required String cwd,
+    required List<String> additional,
+    required bool readAdditional,
+    required Map<String, Object?> flagSettings,
+    required bool prepareAutoMemory,
+  }) {
+    try {
+      return ForeignBrief.of(
+        environment: environment,
+        cwd: cwd,
+        additional: additional,
+        readAdditional: readAdditional,
+        flagSettings: flagSettings,
+        prepareAutoMemory: prepareAutoMemory,
+      );
+    } on Object {
+      return const ForeignBrief();
+    }
+  }
+
+  static Future<ForeignBrief> _computeForeignBriefAside({
+    required Map<String, String> environment,
+    required String cwd,
+    required List<String> additional,
+    required bool readAdditional,
+    required Map<String, Object?> flagSettings,
+    required bool prepareAutoMemory,
+  }) => Isolate.run(
+    () => _computeForeignBrief(
+      environment: environment,
+      cwd: cwd,
+      additional: additional,
+      readAdditional: readAdditional,
+      flagSettings: flagSettings,
+      prepareAutoMemory: prepareAutoMemory,
+    ),
+  );
+
+  /// Ensures [_toldBrief] is populated without blocking the caller's isolate:
+  /// returns the short-TTL cached brief immediately when fresh, else runs
+  /// [ForeignBrief.of] inside [Isolate.run] (deduplicating concurrent calls).
+  Future<ForeignBrief> _ensureBriefAsync({
+    bool prepareAutoMemory = true,
+  }) async {
+    if (options.ownPrompt) return _toldBrief = const ForeignBrief();
+    if (!prepareAutoMemory && _toldBrief != null) return _toldBrief!;
+    final key = _briefCacheKey();
+    if (!prepareAutoMemory) {
+      if (_cachedBrief(key) case final cached?) {
+        return _toldBrief = cached;
+      }
+    }
+    final env = Map<String, String>.of(_environment);
+    final cwd = options.cwd;
+    final dirs = List<String>.of(options.directories);
+    final readAdditional = options.folderInstructions;
+    final flags = Map<String, Object?>.of(options.flagSettings);
+    if (!prepareAutoMemory) {
+      final inFlight = _briefInFlight[key];
+      if (inFlight != null) {
+        final brief = await inFlight;
+        return _toldBrief = brief;
+      }
+    }
+    final future = _computeForeignBriefAside(
+      environment: env,
+      cwd: cwd,
+      additional: dirs,
+      readAdditional: readAdditional,
+      flagSettings: flags,
+      prepareAutoMemory: prepareAutoMemory,
+    );
+    if (!prepareAutoMemory) _briefInFlight[key] = future;
+    try {
+      final brief = await future;
+      _putCachedBrief(key, brief);
+      return _toldBrief = brief;
+    } finally {
+      if (identical(_briefInFlight[key], future)) {
+        _briefInFlight.remove(key);
+      }
+    }
   }
 
   /// What agy is told past its own prompt, as the session starts: how the
   /// chat cites code and draws Markdown, the workspace's instructions, and
   /// the user's rules, auto memory, and skills as Claude Code has them.
-  String _appendedPrompt() => [
-    options.appendedSystemPrompt ??
-        AgyLaunchOptions.defaultAppendedSystemPrompt,
-    if (options.instructions case final text? when text.isNotEmpty) text,
-    ?(_toldBrief = _brief()).text,
-    'Notes from BaoCode, the app you run in, come in <system-reminder> '
-        'tags in the user\'s messages: take them in, without mentioning '
-        'them to the user. One may tell you what was said and done in this '
-        'conversation with another model while you were not in it. '
-        'Follow BaoCode\'s <citing_code>, <file_links>, and <formatting> '
-        'rules over any conflicting link or image path rules above (in '
-        'particular: use absolute paths without file://, and always wrap '
-        'link or image paths containing spaces in angle brackets <...>).',
-  ].join('\n\n');
+  ///
+  /// When [AgyLaunchOptions.ownPrompt] is set (e.g. a bot), keeps ACP's
+  /// `systemPrompt.append` mechanism but omits coding-agent formatting rules
+  /// and project CLAUDE.md/skills briefs so the bot's own instructions lead.
+  String _appendedPrompt() {
+    if (options.ownPrompt) {
+      _toldBrief = const ForeignBrief();
+      return [
+        if (options.instructions case final text? when text.isNotEmpty) text,
+        'Notes from BaoCode, the app you run in, come in <system-reminder> '
+            'tags in the user\'s messages: take them in, without mentioning '
+            'them to the user. One may tell you what was said and done in this '
+            'conversation with another model while you were not in it.',
+      ].join('\n\n');
+    }
+    return [
+      options.appendedSystemPrompt ??
+          AgyLaunchOptions.defaultAppendedSystemPrompt,
+      if (options.instructions case final text? when text.isNotEmpty) text,
+      ?(_toldBrief = _brief()).text,
+      'Notes from BaoCode, the app you run in, come in <system-reminder> '
+          'tags in the user\'s messages: take them in, without mentioning '
+          'them to the user. One may tell you what was said and done in this '
+          'conversation with another model while you were not in it. '
+          'Follow BaoCode\'s <citing_code>, <file_links>, and <formatting> '
+          'rules over any conflicting link or image path rules above (in '
+          'particular: use absolute paths without file://, and always wrap '
+          'link or image paths containing spaces in angle brackets <...>).',
+    ].join('\n\n');
+  }
 
   ForeignBrief _brief({bool prepareAutoMemory = true}) {
+    if (options.ownPrompt) return const ForeignBrief();
+    final key = _briefCacheKey();
+    if (!prepareAutoMemory) {
+      if (_cachedBrief(key) case final cached?) return cached;
+    }
+    final brief = _computeForeignBrief(
+      environment: _environment,
+      cwd: options.cwd,
+      additional: options.directories,
+      readAdditional: options.folderInstructions,
+      flagSettings: options.flagSettings,
+      prepareAutoMemory: prepareAutoMemory,
+    );
+    _putCachedBrief(key, brief);
+    return brief;
+  }
+
+  static String _acpModeFor(String claudeMode) =>
+      claudeMode == 'plan' ? 'plan' : 'default';
+
+  static String? _acpModeFromSession(Map<String, Object?>? info) =>
+      switch (info) {
+        {'modes': {'currentModeId': final String modeId}}
+            when modeId.isNotEmpty =>
+          modeId,
+        _ => null,
+      };
+
+  void _setLocalMode(String nextMode) {
+    if (nextMode == 'plan') {
+      if (_mode != 'plan') _modeBeforePlan = _mode;
+    } else {
+      _modeBeforePlan = nextMode;
+    }
+    _mode = nextMode;
+  }
+
+  Future<void> _applyAcpMode() {
+    final previous = _modeSync ?? Future<void>.value();
+    late final Future<void> current;
+    current = previous.then((_) => _syncAcpMode()).whenComplete(() {
+      if (identical(_modeSync, current)) _modeSync = null;
+    });
+    return _modeSync = current;
+  }
+
+  Future<void> _syncAcpMode() async {
+    final connection = _connection;
+    final session = _agySession;
+    if (connection == null || session == null || !_open) return;
+    final target = _acpModeFor(_mode);
+    if (target == _currentAcpMode) return;
+    _pendingAcpMode = target;
     try {
-      return ForeignBrief.of(
-        environment: _environment,
-        cwd: options.cwd,
-        additional: options.directories,
-        readAdditional: options.folderInstructions,
-        flagSettings: options.flagSettings,
-        prepareAutoMemory: prepareAutoMemory,
-      );
-    } on Object {
-      return const ForeignBrief();
+      await connection.request('session/set_mode', {
+        'sessionId': session,
+        'modeId': target,
+      });
+      if (identical(_connection, connection) && _agySession == session) {
+        _currentAcpMode = target;
+      }
+    } on AcpError {
+      // Older agy builds or unsupported mode: keep local mode without failing.
+    } finally {
+      if (_pendingAcpMode == target) _pendingAcpMode = null;
+    }
+  }
+
+  void _handleModeUpdate(String modeId) {
+    _currentAcpMode = modeId;
+    if (!_open || _pendingAcpMode == modeId) return;
+    if (modeId == 'plan' && _mode != 'plan') {
+      _modeBeforePlan = _mode;
+      _mode = 'plan';
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
+    } else if (modeId != 'plan' && _mode == 'plan') {
+      _mode = _modeBeforePlan ?? 'default';
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': _mode});
     }
   }
 
@@ -1683,7 +2387,13 @@ class AgyTransportCore {
       if (conversation != null && conversation != _agySession) return;
       final name = 'mcp__${server}__${params['name']}';
       final call = _calls.values
-          .where((c) => c.told && !c.done && c.mcpResult == null)
+          .where(
+            (c) =>
+                c.told &&
+                !c.done &&
+                c.parentToolUseId == null &&
+                c.mcpResult == null,
+          )
           .where((c) => c.name == name)
           .firstOrNull;
       call?.mcpResult = result.cast();
@@ -1695,6 +2405,8 @@ class AgyTransportCore {
     final connection = _connection;
     _connection = null;
     _open = false;
+    _currentAcpMode = null;
+    _pendingAcpMode = null;
     _bgPollTimer?.cancel();
     _bgPollTimer = null;
     for (final watch in _subagentWatches.values) {
@@ -1710,9 +2422,21 @@ class AgyTransportCore {
   /// How long agy is kept once a turn is over: its process is big.
   static const idleFor = Duration(minutes: 10);
 
+  /// Shorter idle timeout for unattended bots so multi-bot group chats do not
+  /// keep many ~210MB `agy acp` processes resident at once.
+  @visibleForTesting
+  static Duration botIdleFor = const Duration(minutes: 3);
+
+  /// Maximum number of live `agy acp` processes across open sessions before
+  /// the least-recently-used idle connection is dropped (resumed automatically
+  /// on its next turn).
+  @visibleForTesting
+  static int maxLiveProcesses = 4;
+
   void _idleSoon() {
+    _lastUsed = DateTime.now();
     _idleTimer?.cancel();
-    _idleTimer = Timer(idleFor, () {
+    _idleTimer = Timer(options.approvesAll ? botIdleFor : idleFor, () {
       // Commands or swarm workers it left running in the background keep it.
       if (_turn != null ||
           _calls.values.any((c) => c.acp.running) ||
@@ -1762,6 +2486,15 @@ class AgyTransportCore {
     if (update?['toolCallId'] case final String id
         when id.startsWith('interaction_')) {
       if (_turn?.cancelled != false) return selected(null);
+      // Unattended bots cannot wait for desktop UI clicks: pick the first
+      // offered option so the subagent proceeds immediately.
+      if (this.options.approvesAll) {
+        final firstId = options
+            .map((option) => option['optionId'] as String?)
+            .whereType<String>()
+            .firstOrNull;
+        return selected(firstId);
+      }
       final labels = {
         for (final option in options)
           if (option['optionId'] case final String id)
@@ -1794,13 +2527,24 @@ class AgyTransportCore {
       return selected(labels[picked]);
     }
     final call = update == null ? null : _toolCall(update);
-    if (call == null || _turn?.cancelled != false) return selected(null);
-    _closeOpen();
+    if (call == null) return selected(null);
+    final isChild = _isChildCallId(call.acp.id);
+    // Background swarm workers and subagents keep running after the coordinator
+    // turn finishes (`_turn == null`): only cancel their permissions when the
+    // transport is closed or the user actively cancelled the turn.
+    if (_closed ||
+        (isChild ? _turn?.cancelled == true : _turn?.cancelled != false)) {
+      return selected(null);
+    }
+    // Child calls (swarm workers / subagents) run concurrently with the
+    // coordinator and must not split its currently streaming text block.
+    if (!isChild) _closeOpen();
     _tell(call);
     final allowed = await _allows(call);
     if (!allowed) return selected(reject);
-    // An edit allowed: the edit watch told before it lands.
-    if (call.edits && !call.preHooked) {
+    // An edit allowed: the edit watch told before it lands (skipping brain
+    // artifact files, which are not workspace edits).
+    if (call.edits && !call.preHooked && !_isBrainArtifact(call)) {
       call.preHooked = true;
       await _hook('PreToolUse', call);
     }
@@ -1810,10 +2554,20 @@ class AgyTransportCore {
   /// Whether [call] may go ahead: as the mode says, else as the user does.
   Future<bool> _allows(_Call call) async {
     final input = call.input;
-    if (_mode == 'bypassPermissions') return true;
+    if (call.edits && _isBrainArtifact(call)) return true;
     if (call.edits && _isAutoMemory(call)) return true;
-    if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) return true;
-    if (call.acp.kind case 'read' || 'search' || 'fetch') return true;
+    if (options.approvesAll) return true;
+    if (_mode == 'plan') {
+      if (call.mutatesFiles) return false;
+    } else {
+      if (_mode == 'bypassPermissions') return true;
+      if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) {
+        return true;
+      }
+    }
+    if (call.acp.kind case 'read' || 'search' || 'fetch' || 'think') {
+      return true;
+    }
     final command = input['command'] as String?;
     for (final rule in _allowed) {
       if (rule.tool != call.name) continue;
@@ -1845,14 +2599,19 @@ class AgyTransportCore {
       ],
     });
     if (answer == null || answer['behavior'] != 'allow') {
-      if (call.edits) await _hook('PermissionDenied', call);
+      if (call.edits && !_isBrainArtifact(call)) {
+        await _hook('PermissionDenied', call);
+      }
       return false;
     }
     for (final raw in answer['updatedPermissions'] as List? ?? const []) {
       if (raw is! Map) continue;
       switch (raw['type']) {
         case 'setMode':
-          if (raw['mode'] case final String mode) _mode = mode;
+          if (raw['mode'] case final String mode) {
+            _setLocalMode(mode);
+            unawaited(_applyAcpMode());
+          }
         case 'addRules' || 'replaceRules' when raw['behavior'] == 'allow':
           for (final rule in raw['rules'] as List? ?? const []) {
             if (rule case {'toolName': final String tool}) {
@@ -1867,20 +2626,78 @@ class AgyTransportCore {
     return true;
   }
 
+  static final _brainArtifactPattern = RegExp(
+    r'[/\\]antigravity-cli[/\\]brain[/\\]([^/\\]+)[/\\](.+)$',
+  );
+
+  String? _targetPathOf(_Call call) {
+    final raw =
+        call.input['file_path'] as String? ??
+        call.acp.diff?.path ??
+        call.acp.path;
+    if (raw == null || raw.isEmpty) return null;
+    return p.normalize(p.isAbsolute(raw) ? raw : p.join(options.cwd, raw));
+  }
+
+  /// Relative path of [normalizedPath] inside the active session's brain
+  /// directory (or a matching `antigravity-cli/brain/<id>/` directory), or
+  /// null if [normalizedPath] is outside.
+  String? _brainRelativePath(String? normalizedPath) {
+    if (normalizedPath == null || normalizedPath.isEmpty) return null;
+    final brainDir = _brainDir;
+    final session = _agySession;
+    if (brainDir != null &&
+        brainDir.isNotEmpty &&
+        session != null &&
+        session.isNotEmpty) {
+      final sessionDir = p.normalize(p.join(brainDir, session));
+      if (p.isWithin(sessionDir, normalizedPath)) {
+        return p.relative(normalizedPath, from: sessionDir);
+      }
+      final realSessionDir = _realPath(sessionDir);
+      final realTarget = _realPath(normalizedPath);
+      if (p.isWithin(realSessionDir, realTarget)) {
+        return p.relative(realTarget, from: realSessionDir);
+      }
+    }
+    final match = _brainArtifactPattern.firstMatch(normalizedPath);
+    if (match != null) return match.group(2);
+    return null;
+  }
+
+  bool _isBrainArtifactPath(String? normalizedPath) =>
+      _brainRelativePath(normalizedPath) != null;
+
+  bool _isBrainArtifact(_Call call) =>
+      _isBrainArtifactPath(_targetPathOf(call));
+
+  bool _isPlanArtifactPath(String? normalizedPath) {
+    final rel = _brainRelativePath(normalizedPath);
+    if (rel == null || rel.isEmpty) return false;
+    if (rel.contains('/') || rel.contains('\\')) return false;
+    final lower = rel.toLowerCase();
+    if (lower.length <= 3 || !lower.endsWith('.md')) return false;
+    if (lower == 'walkthrough.md' || lower == 'task.md') return false;
+    return true;
+  }
+
+  static bool _requestsFeedback(AcpToolCall call) =>
+      switch (call.input['ArtifactMetadata']) {
+        {'RequestFeedback': true} => true,
+        _ => false,
+      };
+
+  static String? _nonEmptyString(Object? value) =>
+      value is String && value.isNotEmpty ? value : null;
+
   /// Whether [call] writes inside the project's auto memory folder, which
   /// the agent may always update without prompting.
   bool _isAutoMemory(_Call call) {
     final dir = (_toldBrief ??= _brief(prepareAutoMemory: false)).autoMemoryDir;
     if (dir == null) return false;
-    final target =
-        call.input['file_path'] as String? ??
-        call.acp.diff?.path ??
-        call.acp.path;
-    if (target == null || target.isEmpty) return false;
+    final normalizedTarget = _targetPathOf(call);
+    if (normalizedTarget == null) return false;
     final normalizedDir = p.normalize(dir);
-    final normalizedTarget = p.normalize(
-      p.isAbsolute(target) ? target : p.join(options.cwd, target),
-    );
     if (p.isWithin(normalizedDir, normalizedTarget)) return true;
     return p.isWithin(_realPath(normalizedDir), _realPath(normalizedTarget));
   }
@@ -1928,14 +2745,28 @@ class AgyTransportCore {
   /// as Claude Code's AskUserQuestion; what they picked given back as the
   /// form has it.
   Future<Map<String, Object?>> _elicit(Map<String, Object?> params) async {
-    final form = AgyQuestionForm.of(params['requestedSchema']);
+    final schema = params['requestedSchema'];
+    final form = AgyQuestionForm.of(schema);
     if (_turn?.cancelled != false) return const {'action': 'cancel'};
+    final toolCallId = params['toolCallId'] as String?;
+    final call = toolCallId == null ? null : _calls[toolCallId];
+    // Unattended bots (approvesAll): automatically pick the first option (or
+    // fill free-text fields with '你来决定') so elicitation never stalls waiting
+    // for a user at the desktop.
+    if (options.approvesAll) {
+      if (form != null) {
+        final answers = form.autoAnswers();
+        call?.answers = answers;
+        return {'action': 'accept', 'content': form.content(answers)};
+      }
+      final fallback = autoElicitContent(schema);
+      if (fallback != null) {
+        return {'action': 'accept', 'content': fallback};
+      }
+      return const {'action': 'decline'};
+    }
     if (form == null) return const {'action': 'decline'};
-    _closeOpen();
-    final call = switch (params['toolCallId']) {
-      final String id => _calls[id],
-      _ => null,
-    };
+    if (!_isChildCallId(toolCallId)) _closeOpen();
     if (call != null) _tell(call);
     final answer = await _canUseTool({
       'tool_name': 'AskUserQuestion',
@@ -2007,12 +2838,17 @@ class AgyTransportCore {
       case 'agent_thought_chunk':
         _chunk(_BlockKind.thinking, _text(update['content']));
       case 'tool_call' || 'tool_call_update':
-        _closeOpen();
+        if (!_isChildCallId(update['toolCallId'] as String?)) _closeOpen();
         final call = _toolCall(update);
         if (call != null) _progress(call);
       case 'plan':
         _closeOpen();
         _todos(update);
+      case 'current_mode_update':
+        final modeId = (update['currentModeId'] ?? update['modeId']) as String?;
+        if (modeId != null && modeId.isNotEmpty) {
+          _handleModeUpdate(modeId);
+        }
       case 'usage_update':
         _usageOf(update);
       case 'session_info_update':
@@ -2040,20 +2876,51 @@ class AgyTransportCore {
   int? _used;
   int? _size;
 
-  Map<String, Object?> _contextUsage() => agyContextUsage(
-    used: _used ?? 0,
-    size: _size ?? options.autocompact ?? 0,
-    brief: _toldBrief ??= _brief(prepareAutoMemory: false),
-    chain: _store.chain,
-    handedOff: _handedOff,
-  );
+  (int, int, int, int, String?, ForeignBrief)? _cachedUsageKey;
+  Map<String, Object?>? _cachedUsage;
+
+  Map<String, Object?> _contextUsage({int? used}) {
+    final effectiveUsed = used ?? _used ?? 0;
+    final effectiveSize = _size ?? options.autocompact ?? 0;
+    final brief = _toldBrief ??= _brief(prepareAutoMemory: false);
+    final key = (
+      effectiveUsed,
+      effectiveSize,
+      _handedOff,
+      _store.chain.length,
+      _store.leaf,
+      brief,
+    );
+    if (_cachedUsage != null && _cachedUsageKey == key) {
+      return _cachedUsage!;
+    }
+    final result = agyContextUsage(
+      used: effectiveUsed,
+      size: effectiveSize,
+      brief: brief,
+      chain: _store.chain,
+      handedOff: _handedOff,
+    );
+    _cachedUsageKey = key;
+    return _cachedUsage = result;
+  }
 
   void _usageOf(Object? usage) {
     if (usage is! Map) return;
     final beforeUsed = _used;
     final beforeSize = _size;
+    final compacting = _turn?.compacting == true;
     if (usage['used'] case final num used when used > 0 || _used == null) {
-      _used = used.toInt();
+      final value = used.toInt();
+      if (compacting) {
+        // During `/compact`, agy's usage_update reflects the compaction prompt
+        // itself (pre-compaction context + prompt), never the compacted size.
+        // Keep it only as a fallback pre-compaction count when `_used` was
+        // unknown (e.g. right after restart), without overwriting `_used`.
+        if (value > 0) _turn!.compactingPreUsed = value;
+      } else {
+        _used = value;
+      }
     }
     if (usage['size'] case final num size when size > 0) {
       _size = size.toInt();
@@ -2135,7 +3002,8 @@ class AgyTransportCore {
     },
     {
       'name': 'boost',
-      'description': 'Deep planning, multiple perspectives, and rigorous checks',
+      'description':
+          'Deep planning, multiple perspectives, and rigorous checks',
     },
   ];
 
@@ -2196,7 +3064,8 @@ class AgyTransportCore {
     if (raw is! List<Object?>) return;
     final parsed = [
       for (final command in raw)
-        if (command case {'name': final String _}) command.cast<String, Object?>(),
+        if (command case {'name': final String _})
+          command.cast<String, Object?>(),
     ];
     if (parsed.isEmpty) return;
     final before = jsonEncode(_commandList);
@@ -2204,11 +3073,7 @@ class AgyTransportCore {
     _cachedCommands = parsed;
     final after = _commandList;
     if (jsonEncode(after) == before) return;
-    _emit({
-      'type': 'system',
-      'subtype': 'commands_changed',
-      'commands': after,
-    });
+    _emit({'type': 'system', 'subtype': 'commands_changed', 'commands': after});
   }
 
   // --- Text and thoughts ----------------------------------------------------------
@@ -2228,6 +3093,7 @@ class AgyTransportCore {
 
   void _chunk(_BlockKind kind, String text) {
     if (text.isEmpty) return;
+    if (kind == _BlockKind.text) _turn?.emittedText = true;
     var block = _block;
     if (block == null || block.kind != kind) {
       _closeOpen();
@@ -2253,12 +3119,15 @@ class AgyTransportCore {
           ? {'type': 'text_delta', 'text': text}
           : {'type': 'thinking_delta', 'thinking': text, 'timed': true},
     });
+    if (_hasBackgroundWork) _scheduleBgBlockIdleFlush();
   }
 
   /// Ends the text or thought being written: the text kept, the thought
   /// shown only (unsigned, a thought would be turned away by Anthropic's
   /// API as the conversation goes on there).
   void _closeOpen() {
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
     final block = _block;
     if (block == null) return;
     _block = null;
@@ -2300,17 +3169,33 @@ class AgyTransportCore {
     String id,
     List<Map<String, Object?>> content, {
     String? parentToolUseId,
+    bool? planArtifact,
   }) {
+    final message = _message(id, content);
+    if (parentToolUseId != null) {
+      // Child conversation tool calls (swarm workers / subagents) are
+      // persisted in their own Antigravity transcripts; keep them off the
+      // main SessionStore branch so replay and cross-kernel handoff stay clean.
+      _emit({
+        'type': 'assistant',
+        'message': message,
+        'parent_tool_use_id': parentToolUseId,
+        'uuid': newUuid(),
+        'planArtifact': ?planArtifact,
+      });
+      return;
+    }
     final entry = _store.append({
       'type': 'assistant',
-      'message': _message(id, content),
-      'parent_tool_use_id': ?parentToolUseId,
+      'message': message,
+      'planArtifact': ?planArtifact,
     });
     _emit({
       'type': 'assistant',
       'message': entry['message'],
-      'parent_tool_use_id': parentToolUseId,
+      'parent_tool_use_id': null,
       'uuid': entry['uuid'],
+      'planArtifact': ?planArtifact,
     });
   }
 
@@ -2334,6 +3219,7 @@ class AgyTransportCore {
     _turn?.calls.add(id);
     final call = _calls.putIfAbsent(id, () => _Call(AcpToolCall(id)));
     call.acp.merge(update);
+    if (_requestsFeedback(call.acp)) call.requestsFeedback = true;
     return call;
   }
 
@@ -2344,12 +3230,16 @@ class AgyTransportCore {
         (!call.edits || call.acp.diff != null || !call.acp.running)) {
       _tell(call);
     }
-    if (call.acp.name == 'invoke_subagent' ||
-        call.acp.name == 'start_subagent') {
+    if (call.parentToolUseId == null &&
+        (call.acp.name == 'invoke_subagent' ||
+            call.acp.name == 'start_subagent')) {
       final convId = _extractSubagentConvId(call);
       if (convId != null) _bindSubagentConv(call, convId);
     }
-    if (call.told && !call.done && call.name == 'Bash') {
+    if (call.told &&
+        !call.done &&
+        call.parentToolUseId == null &&
+        call.name == 'Bash') {
       _syncBackgroundCommands();
       _ensureBgCommandPolling();
     }
@@ -2369,9 +3259,9 @@ class AgyTransportCore {
       ..name = use.name
       ..input = use.input
       ..parentToolUseId = parentToolUseId;
-    // Count tool call JSON tokens in live turn output without skewing live
-    // streaming speed with non-streamed tool-call arrival latency.
-    if (use.input.isNotEmpty) {
+    // Count main-session tool call JSON tokens in live turn output without
+    // skewing live streaming speed with non-streamed tool-call arrival latency.
+    if (parentToolUseId == null && use.input.isNotEmpty) {
       _event({
         'type': 'content_block_delta',
         'index': -1,
@@ -2382,6 +3272,11 @@ class AgyTransportCore {
         },
       });
     }
+    final suppressedPlanArtifact =
+        call.edits &&
+        parentToolUseId == null &&
+        _isPlanArtifactPath(_targetPathOf(call)) &&
+        !_shouldPresentPlan(call);
     _assistant(
       _messageId(),
       [
@@ -2393,25 +3288,47 @@ class AgyTransportCore {
         },
       ],
       parentToolUseId: parentToolUseId,
+      planArtifact: suppressedPlanArtifact ? false : null,
     );
   }
 
   void _finish(_Call call) {
     call.done = true;
+    final targetPath = _targetPathOf(call);
+    final isBrainArtifact = _isBrainArtifactPath(targetPath);
+    final isPlanArtifact = _isPlanArtifactPath(targetPath);
     String? fileText;
     final diff = call.edits ? call.acp.diff : null;
-    if (diff != null) {
+    final needPlanText =
+        call.edits &&
+        !call.acp.failed &&
+        call.parentToolUseId == null &&
+        isPlanArtifact &&
+        targetPath != null;
+    final needEditOffsetText =
+        diff != null && !call.acp.failed && (diff.oldText ?? '').isNotEmpty;
+    final readPath = needPlanText
+        ? targetPath
+        : (needEditOffsetText ? diff.path : null);
+    if (readPath != null) {
       try {
-        fileText = File(diff.path).readAsStringSync();
+        final file = File(readPath);
+        final stat = file.statSync();
+        if (stat.type == FileSystemEntityType.file &&
+            stat.size <= maxFinishReadBytes) {
+          fileText = file.readAsStringSync();
+        }
       } on Object {
-        // Gone, or not text: the patch numbered from its start.
+        // Gone, oversized, or not text: the patch numbered from its start.
       }
     }
-    final fallbackOutput = (call.acp.output ?? '').isEmpty
+    final isMain = call.parentToolUseId == null;
+    final fallbackOutput = isMain && (call.acp.output ?? '').isEmpty
         ? _fallbackOutputFromMainTranscript(call)
         : null;
-    if (call.acp.name == 'invoke_subagent' ||
-        call.acp.name == 'start_subagent') {
+    if (isMain &&
+        (call.acp.name == 'invoke_subagent' ||
+            call.acp.name == 'start_subagent')) {
       final convId =
           _subagentConvIds[call.claudeId] ??
           _extractSubagentConvId(call) ??
@@ -2427,7 +3344,8 @@ class AgyTransportCore {
       fallbackOutput: fallbackOutput,
     );
     var structured = result.structured;
-    if ((call.acp.name == 'invoke_subagent' ||
+    if (isMain &&
+        (call.acp.name == 'invoke_subagent' ||
             call.acp.name == 'start_subagent') &&
         !result.isError) {
       if (_subagentConvIds[call.claudeId] case final convId?) {
@@ -2439,33 +3357,53 @@ class AgyTransportCore {
         };
       }
     }
-    _result(
-      call,
-      result.content,
-      isError: result.isError,
-      structured: structured,
-    );
-    if (call.name == 'Bash') {
-      _settleBgCommand(
-        call.claudeId,
-        status: result.isError ? 'failed' : 'completed',
-        summary: result.content is String ? result.content as String : null,
+    final bgSummary = result.content is String
+        ? result.content as String
+        : null;
+    if (call.bgResultSent) {
+      if (isMain && call.name == 'Bash') {
+        final status = result.isError ? 'failed' : 'completed';
+        _persistBgTaskNotification(
+          taskId: call.bgTaskId ?? call.claudeId,
+          toolUseId: call.claudeId,
+          status: status,
+          summary: bgSummary,
+        );
+        _settleBgCommand(call.claudeId, status: status, summary: bgSummary);
+        _ensureBgCommandPolling();
+      }
+    } else {
+      _result(
+        call,
+        result.content,
+        isError: result.isError,
+        structured: structured,
       );
-      _ensureBgCommandPolling();
-    } else if (call.acp.name == 'manage_task' &&
+      if (isMain && call.name == 'Bash') {
+        _settleBgCommand(
+          call.claudeId,
+          status: result.isError ? 'failed' : 'completed',
+          summary: bgSummary,
+        );
+        _ensureBgCommandPolling();
+      }
+    }
+    if (isMain &&
+        call.acp.name == 'manage_task' &&
         call.acp.input['Action'] == 'kill') {
       final killedId = '${call.acp.input['TaskId'] ?? ''}'.trim();
       if (_agyBgTaskIdToCall[killedId] case final targetToolUseId?) {
         _settleBgCommand(targetToolUseId, status: 'stopped');
       }
-    } else if (call.acp.name == 'manage_subagents') {
+    } else if (isMain && call.acp.name == 'manage_subagents') {
       final action = '${call.acp.input['Action'] ?? ''}';
       if (action == 'kill_all') {
         for (final toolUseId in [..._activeSubagentTasks.keys]) {
           _subagentWatches[toolUseId]?.markStopped();
           _settleSubagentTask(toolUseId, status: 'stopped');
         }
-      } else if (action == 'kill' && call.acp.input['ConversationIds'] is List) {
+      } else if (action == 'kill' &&
+          call.acp.input['ConversationIds'] is List) {
         for (final rawId in call.acp.input['ConversationIds'] as List) {
           final convId = '$rawId'.trim();
           if (_convToSubagentToolUseId[convId] case final toolUseId?) {
@@ -2475,12 +3413,95 @@ class AgyTransportCore {
         }
       }
     }
-    if (call.edits) {
+    if (call.edits && !isBrainArtifact) {
       unawaited(
         _hook(call.acp.failed ? 'PostToolUseFailure' : 'PostToolUse', call),
       );
     }
+    if (call.edits &&
+        !call.acp.failed &&
+        call.parentToolUseId == null &&
+        isPlanArtifact &&
+        targetPath != null) {
+      _notePlanArtifact(call, targetPath, fileText);
+    }
     _drainSteerableQueued();
+  }
+
+  bool _shouldPresentPlan(_Call call) {
+    final turn = _turn;
+    return call.requestsFeedback ||
+        _requestsFeedback(call.acp) ||
+        _mode == 'plan' ||
+        (turn?.startedWithPlanSlash ?? false);
+  }
+
+  void _notePlanArtifact(_Call call, String path, String? fileText) {
+    final turn = _turn;
+    if (turn == null || !_shouldPresentPlan(call)) return;
+    turn.planPath = path;
+    var content =
+        _nonEmptyString(fileText) ??
+        _nonEmptyString(call.acp.input['Content']) ??
+        _nonEmptyString(call.acp.input['CodeContent']) ??
+        _nonEmptyString(call.acp.diff?.newText);
+    if (content == null && turn.planContent != null) {
+      final oldText =
+          _nonEmptyString(call.acp.input['Target']) ??
+          _nonEmptyString(call.acp.input['TargetContent']);
+      if (oldText != null && turn.planContent!.contains(oldText)) {
+        final replacement =
+            '${call.acp.input['Replacement'] ?? call.acp.input['ReplacementContent'] ?? ''}';
+        content = turn.planContent!.replaceFirst(oldText, replacement);
+      }
+    }
+    if (content != null) {
+      turn.planContent = content;
+    }
+  }
+
+  static const _planPresentedFallback =
+      'Your plan is now shown to the user, who will start it or say what '
+      'should change in their next message. End your turn here without '
+      'repeating the plan: do not start implementing it, and do not call '
+      'ExitPlanMode again. Approval does not go through this tool: the user '
+      'starts the plan in the app, and their message then tells you plan '
+      'mode is over.';
+
+  int _exitPlans = 0;
+
+  Future<void> _presentPlan(_Turn turn) async {
+    final planPath = turn.planPath;
+    if (planPath == null) return;
+    final planContent = turn.planContent;
+    final input = <String, Object?>{
+      'planFilePath': planPath,
+      if (planContent != null && planContent.isNotEmpty) 'plan': planContent,
+    };
+    final call = _Call(AcpToolCall('exit_plan_${++_exitPlans}'))
+      ..told = true
+      ..done = true
+      ..name = 'ExitPlanMode'
+      ..input = input;
+    _assistant(_messageId(), [
+      {
+        'type': 'tool_use',
+        'id': call.claudeId,
+        'name': 'ExitPlanMode',
+        'input': input,
+      },
+    ]);
+    final reply = await _canUseTool({
+      'tool_name': 'ExitPlanMode',
+      'input': input,
+      'tool_use_id': call.claudeId,
+      'permission_suggestions': const [],
+    });
+    final message = switch (reply?['message']) {
+      final String text when text.trim().isNotEmpty => text,
+      _ => _planPresentedFallback,
+    };
+    _result(call, message, isError: true);
   }
 
   /// [content] is text, or Claude's blocks (an MCP tool's image).
@@ -2491,26 +3512,36 @@ class AgyTransportCore {
     Map<String, Object?>? structured,
   }) {
     final parentToolUseId = call.parentToolUseId;
+    final message = {
+      'role': 'user',
+      'content': [
+        {
+          'type': 'tool_result',
+          'tool_use_id': call.claudeId,
+          'content': content,
+          if (isError) 'is_error': true,
+        },
+      ],
+    };
+    if (parentToolUseId != null) {
+      _emit({
+        'type': 'user',
+        'message': message,
+        'parent_tool_use_id': parentToolUseId,
+        'uuid': newUuid(),
+        'tool_use_result': ?structured,
+      });
+      return;
+    }
     final entry = _store.append({
       'type': 'user',
-      'message': {
-        'role': 'user',
-        'content': [
-          {
-            'type': 'tool_result',
-            'tool_use_id': call.claudeId,
-            'content': content,
-            if (isError) 'is_error': true,
-          },
-        ],
-      },
-      'parent_tool_use_id': ?parentToolUseId,
+      'message': message,
       'toolUseResult': ?structured,
     });
     _emit({
       'type': 'user',
       'message': entry['message'],
-      'parent_tool_use_id': parentToolUseId,
+      'parent_tool_use_id': null,
       'uuid': entry['uuid'],
       'tool_use_result': ?structured,
     });
@@ -2527,13 +3558,22 @@ class AgyTransportCore {
       final content = interrupted
           ? 'The user interrupted this tool call.'
           : call.acp.output ?? '(no output)';
-      _result(call, content, isError: interrupted);
-      if (call.name == 'Bash') {
-        _settleBgCommand(
-          call.claudeId,
-          status: interrupted ? 'stopped' : 'completed',
-          summary: content,
-        );
+      final status = interrupted ? 'stopped' : 'completed';
+      if (call.bgResultSent) {
+        if (call.parentToolUseId == null && call.name == 'Bash') {
+          _persistBgTaskNotification(
+            taskId: call.bgTaskId ?? call.claudeId,
+            toolUseId: call.claudeId,
+            status: status,
+            summary: content,
+          );
+          _settleBgCommand(call.claudeId, status: status, summary: content);
+        }
+      } else {
+        _result(call, content, isError: interrupted);
+        if (call.parentToolUseId == null && call.name == 'Bash') {
+          _settleBgCommand(call.claudeId, status: status, summary: content);
+        }
       }
     }
     if (interrupted) {
@@ -2580,6 +3620,8 @@ class AgyTransportCore {
     _swarmWatcher = null;
     _bgPollTimer?.cancel();
     _bgPollTimer = null;
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
     _stopAllSubagentWatches();
     _interrupt();
     _dropConnection();
@@ -2606,6 +3648,12 @@ class _Turn {
   DateTime heard = DateTime.now();
   bool cancelled = false;
   bool stalled = false;
+  bool compacting = false;
+  int? compactingPreUsed;
+  bool emittedText = false;
+  bool startedWithPlanSlash = false;
+  String? planPath;
+  String? planContent;
 
   /// The prompt it waits on: the last sent.
   Future<Map<String, Object?>>? prompt;
@@ -2639,7 +3687,10 @@ class _Call {
   /// Told as a tool_use; answered with its result.
   bool told = false;
   bool done = false;
+  bool bgResultSent = false;
+  String? bgTaskId;
   bool preHooked = false;
+  bool requestsFeedback = false;
   String name = '';
   Map<String, Object?> input = const {};
   String? parentToolUseId;
@@ -2652,6 +3703,9 @@ class _Call {
 
   /// Whether it changes a file.
   bool get edits => acp.kind == 'edit' || name == 'Edit' || name == 'Write';
+
+  /// Whether it edits, deletes, or moves a file.
+  bool get mutatesFiles => edits || acp.kind == 'delete' || acp.kind == 'move';
 }
 
 class _MainTranscriptEntry {
@@ -2668,6 +3722,264 @@ class _MainTranscriptEntry {
   final String toolName;
   final Map<String, Object?> args;
   final String cleanContent;
+}
+
+/// Incremental byte-offset reader and parser state for the main session's
+/// append-only `transcript.jsonl`, keeping parsed tool-result entries, the
+/// pending `PLANNER_RESPONSE` tool-call queue, and `CHECKPOINT` summaries so
+/// steady-state reads only decode newly appended bytes.
+class _MainTranscriptState {
+  String? path;
+  DateTime? mtime;
+  int size = -1;
+  int offset = 0;
+  String? trailingLine;
+  int totalBytesRead = 0;
+  final List<_MainTranscriptEntry> entries = [];
+  final List<({String name, Map<String, Object?> args})> pending = [];
+  final List<String> checkpoints = [];
+  int completedTextPlannerStep = -1;
+  String? completedTextPlannerContent;
+
+  void reset({String? newPath}) {
+    path = newPath;
+    mtime = null;
+    size = -1;
+    offset = 0;
+    trailingLine = null;
+    entries.clear();
+    pending.clear();
+    checkpoints.clear();
+    completedTextPlannerStep = -1;
+    completedTextPlannerContent = null;
+  }
+
+  /// Estimates how many bytes [syncFromFile] would read from disk.
+  int pendingBytesFor(File file) {
+    final FileStat stat;
+    try {
+      stat = file.statSync();
+    } on FileSystemException {
+      return 0;
+    }
+    if (stat.type == FileSystemEntityType.notFound) return 0;
+    if (path != file.path) return stat.size;
+    if (mtime == stat.modified && size == stat.size) return 0;
+    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
+      return stat.size;
+    }
+    return stat.size > offset ? stat.size - offset : 0;
+  }
+
+  /// Synchronizes with [file] incrementally from [offset], resetting only if
+  /// the file path changed, disappeared, was truncated, or was rewritten in
+  /// place. Returns `true` when state was reset.
+  bool syncFromFile(File file) {
+    var wasReset = false;
+    if (path != file.path) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    final FileStat stat;
+    try {
+      stat = file.statSync();
+    } on FileSystemException {
+      return wasReset;
+    }
+    if (stat.type == FileSystemEntityType.notFound) {
+      if (size >= 0 ||
+          offset > 0 ||
+          entries.isNotEmpty ||
+          checkpoints.isNotEmpty) {
+        reset(newPath: file.path);
+        wasReset = true;
+      }
+      return wasReset;
+    }
+    if (mtime == stat.modified && size == stat.size) {
+      return wasReset;
+    }
+    // Truncated or overwritten in place with identical byte length.
+    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    if (stat.size > offset) {
+      final RandomAccessFile raf;
+      try {
+        raf = file.openSync(mode: FileMode.read);
+      } on FileSystemException {
+        return wasReset;
+      }
+      try {
+        raf.setPositionSync(offset);
+        final bytes = raf.readSync(stat.size - offset);
+        totalBytesRead += bytes.length;
+        var lastNl = -1;
+        for (var i = bytes.length - 1; i >= 0; i--) {
+          if (bytes[i] == 0x0A) {
+            lastNl = i;
+            break;
+          }
+        }
+        if (lastNl >= 0) {
+          final committed = utf8.decode(
+            bytes.sublist(0, lastNl + 1),
+            allowMalformed: true,
+          );
+          offset += lastNl + 1;
+          for (final rawLine in const LineSplitter().convert(committed)) {
+            _ingestLine(rawLine);
+          }
+        }
+        final tailStart = lastNl + 1;
+        if (tailStart < bytes.length) {
+          try {
+            trailingLine = utf8.decode(bytes.sublist(tailStart));
+          } on FormatException {
+            // Incomplete multi-byte UTF-8 sequence at EOF; retry next read.
+            trailingLine = null;
+          }
+        } else {
+          trailingLine = null;
+        }
+      } on FileSystemException {
+        return wasReset;
+      } finally {
+        raf.closeSync();
+      }
+    } else {
+      trailingLine = null;
+    }
+    mtime = stat.modified;
+    size = stat.size;
+    return wasReset;
+  }
+
+  void _ingestLine(String rawLine) {
+    final line = rawLine.trim();
+    if (line.isEmpty) return;
+    if (!line.contains('"PLANNER_RESPONSE"') &&
+        !line.contains('"GENERIC"') &&
+        !line.contains('"CHECKPOINT"')) {
+      return;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! Map<Object?, Object?>) return;
+    final type = decoded['type'] as String? ?? '';
+    if (type == 'PLANNER_RESPONSE') {
+      final calls = decoded['tool_calls'];
+      if (calls is List && calls.isNotEmpty) {
+        for (final rawCall in calls) {
+          if (rawCall is! Map<Object?, Object?>) continue;
+          final name = rawCall['name'] as String? ?? '';
+          final rawArgs = rawCall['args'];
+          final args = <String, Object?>{};
+          if (rawArgs is Map<Object?, Object?>) {
+            for (final e in rawArgs.entries) {
+              args['${e.key}'] = AgyTransportCore._decodeTranscriptArg(e.value);
+            }
+          }
+          pending.add((name: name, args: args));
+        }
+      } else if (decoded['status'] == 'DONE') {
+        final content = decoded['content'];
+        final step = (decoded['step_index'] as num?)?.toInt() ?? -1;
+        if (content is String &&
+            content.trim().isNotEmpty &&
+            step > completedTextPlannerStep) {
+          completedTextPlannerStep = step;
+          completedTextPlannerContent = content;
+        }
+      }
+    } else if (type == 'GENERIC') {
+      final paired = pending.isNotEmpty ? pending.removeAt(0) : null;
+      final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
+      final status = decoded['status'] as String? ?? '';
+      final rawText = decoded['content'] as String? ?? '';
+      entries.add(
+        _MainTranscriptEntry(
+          stepIndex: stepIndex,
+          status: status,
+          toolName: paired?.name ?? '',
+          args: paired?.args ?? const {},
+          cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+        ),
+      );
+    } else if (type == 'CHECKPOINT') {
+      if (decoded['content'] case final String text
+          when text.trim().isNotEmpty) {
+        checkpoints.add(text);
+      }
+    }
+  }
+
+  List<_MainTranscriptEntry> effectiveEntries() {
+    final tail = trailingLine?.trim();
+    if (tail == null || tail.isEmpty || !tail.contains('"GENERIC"')) {
+      return entries;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(tail);
+    } on FormatException {
+      return entries;
+    }
+    if (decoded is! Map<Object?, Object?> || decoded['type'] != 'GENERIC') {
+      return entries;
+    }
+    final paired = pending.isNotEmpty ? pending.first : null;
+    final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
+    final status = decoded['status'] as String? ?? '';
+    final rawText = decoded['content'] as String? ?? '';
+    return [
+      ...entries,
+      _MainTranscriptEntry(
+        stepIndex: stepIndex,
+        status: status,
+        toolName: paired?.name ?? '',
+        args: paired?.args ?? const {},
+        cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+      ),
+    ];
+  }
+
+  List<String> effectiveCheckpoints() {
+    final tail = trailingLine?.trim();
+    if (tail == null || tail.isEmpty || !tail.contains('"CHECKPOINT"')) {
+      return checkpoints;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(tail);
+    } on FormatException {
+      return checkpoints;
+    }
+    if (decoded case {'type': 'CHECKPOINT', 'content': final String text}
+        when text.trim().isNotEmpty) {
+      return [...checkpoints, text];
+    }
+    return checkpoints;
+  }
+}
+
+/// Top-level helper for [Isolate.run] to sync [_MainTranscriptState] off the
+/// UI isolate without capturing [AgyTransportCore] instance state.
+Future<({_MainTranscriptState state, bool wasReset})>
+_syncMainTranscriptAsideAsync(String filePath, _MainTranscriptState state) =>
+    Isolate.run(() => _syncMainTranscriptAside(filePath, state));
+
+({_MainTranscriptState state, bool wasReset}) _syncMainTranscriptAside(
+  String filePath,
+  _MainTranscriptState state,
+) {
+  final wasReset = state.syncFromFile(File(filePath));
+  return (state: state, wasReset: wasReset);
 }
 
 class _BgCommandTask {
@@ -2701,10 +4013,117 @@ class _SubagentTaskState {
   String? lastReply;
 }
 
-/// Lightweight mtime/size poller for a single non-swarm subagent's
-/// `transcript.jsonl`, automatically disposing itself once the subagent
-/// finishes and stops changing for [idlePollsToStop] consecutive polls (or
-/// never produces parsed steps within [missingPollsToStop] polls).
+class _SubagentTranscriptState {
+  int offset = 0;
+  String? trailingLine;
+  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator();
+
+  void reset() {
+    offset = 0;
+    trailingLine = null;
+    accumulator.reset();
+  }
+}
+
+typedef _SubagentReadResult = ({
+  _SubagentTranscriptState state,
+  MemberTranscriptSummary summary,
+  DateTime modified,
+  int size,
+  int bytesRead,
+});
+
+_SubagentReadResult? _readSubagentTranscriptIncremental(
+  String path,
+  _SubagentTranscriptState state,
+) {
+  final file = File(path);
+  final FileStat stat;
+  try {
+    stat = file.statSync();
+  } on FileSystemException {
+    return null;
+  }
+  if (stat.type == FileSystemEntityType.notFound) return null;
+
+  // Truncated or overwritten in place with identical byte length.
+  if (stat.size < state.offset ||
+      (stat.size == state.offset && state.trailingLine == null)) {
+    state.reset();
+  }
+
+  var bytesRead = 0;
+  if (stat.size > state.offset) {
+    final RandomAccessFile raf;
+    try {
+      raf = file.openSync(mode: FileMode.read);
+    } on FileSystemException {
+      return null;
+    }
+    try {
+      raf.setPositionSync(state.offset);
+      final bytes = raf.readSync(stat.size - state.offset);
+      bytesRead = bytes.length;
+      var lastNl = -1;
+      for (var i = bytes.length - 1; i >= 0; i--) {
+        if (bytes[i] == 0x0A) {
+          lastNl = i;
+          break;
+        }
+      }
+      if (lastNl >= 0) {
+        final committed = utf8.decode(
+          bytes.sublist(0, lastNl + 1),
+          allowMalformed: true,
+        );
+        state.offset += lastNl + 1;
+        state.accumulator.addContent(committed);
+      }
+      final tailStart = lastNl + 1;
+      if (tailStart < bytes.length) {
+        try {
+          state.trailingLine = utf8.decode(bytes.sublist(tailStart));
+        } on FormatException {
+          // Incomplete multi-byte UTF-8 sequence at EOF; retry next poll.
+          state.trailingLine = null;
+        }
+      } else {
+        state.trailingLine = null;
+      }
+    } on FileSystemException {
+      return null;
+    } finally {
+      raf.closeSync();
+    }
+  } else {
+    state.trailingLine = null;
+  }
+
+  final summary = state.accumulator.buildSummary(
+    trailingLine: state.trailingLine,
+  );
+  return (
+    state: state,
+    summary: summary,
+    modified: stat.modified,
+    size: stat.size,
+    bytesRead: bytesRead,
+  );
+}
+
+/// Top-level helper for [Isolate.run] to read and summarize a subagent's
+/// `transcript.jsonl` delta off the UI isolate without capturing
+/// [_SubagentTranscriptWatch] instance state.
+Future<_SubagentReadResult?> _readSubagentTranscriptAsideAsync(
+  String path,
+  _SubagentTranscriptState state,
+) => Isolate.run(() => _readSubagentTranscriptIncremental(path, state));
+
+/// Lightweight incremental byte-offset poller for a single non-swarm subagent's
+/// `transcript.jsonl`, automatically offloading large unread deltas to
+/// [Isolate.run] and disposing itself once the subagent finishes and stops
+/// changing for [idlePollsToStop] consecutive polls (or never produces parsed
+/// steps within [missingPollsToStop] polls).
 class _SubagentTranscriptWatch {
   _SubagentTranscriptWatch({
     required this.toolUseId,
@@ -2713,8 +4132,11 @@ class _SubagentTranscriptWatch {
     required this.pollInterval,
     required this.idlePollsToStop,
     required this.missingPollsToStop,
+    required this.isolateThresholdBytes,
     required this.onSteps,
     required this.onDone,
+    this.onIsolateOffload,
+    this.onBytesRead,
   });
 
   final String toolUseId;
@@ -2723,12 +4145,18 @@ class _SubagentTranscriptWatch {
   final Duration pollInterval;
   final int idlePollsToStop;
   final int missingPollsToStop;
+  final int isolateThresholdBytes;
   final void Function(List<SwarmWorkerStep> steps, bool isWorking) onSteps;
   final void Function(bool forcedStopped) onDone;
+  final void Function()? onIsolateOffload;
+  final void Function(int bytes)? onBytesRead;
 
   Timer? _timer;
   DateTime? _lastMtime;
   int? _lastSize;
+  _SubagentTranscriptState _state = _SubagentTranscriptState();
+  bool _inFlight = false;
+  bool _pendingPoll = false;
   bool _working = true;
   bool _forcedStopped = false;
   int _unchangedPolls = 0;
@@ -2752,6 +4180,10 @@ class _SubagentTranscriptWatch {
 
   void poll() {
     if (_disposed) return;
+    if (_inFlight) {
+      _pendingPoll = true;
+      return;
+    }
     final FileStat stat;
     try {
       stat = file.statSync();
@@ -2759,6 +4191,11 @@ class _SubagentTranscriptWatch {
       return;
     }
     if (stat.type == FileSystemEntityType.notFound) {
+      if (_lastSize != null || _state.offset > 0) {
+        _state.reset();
+        _lastMtime = null;
+        _lastSize = null;
+      }
       _missingPolls++;
       if (_forcedStopped || _missingPolls >= missingPollsToStop) {
         _finish();
@@ -2780,18 +4217,59 @@ class _SubagentTranscriptWatch {
       }
       return;
     }
-    final String content;
-    try {
-      content = file.readAsStringSync();
-    } on FileSystemException {
-      // File may be mid-write; retry next tick.
+
+    final pendingBytes =
+        stat.size < _state.offset ||
+            (stat.size == _state.offset && _state.trailingLine == null)
+        ? stat.size
+        : (stat.size > _state.offset ? stat.size - _state.offset : 0);
+
+    if (pendingBytes >= isolateThresholdBytes) {
+      _inFlight = true;
+      onIsolateOffload?.call();
+      final filePath = file.path;
+      final stateCopy = _state;
+      unawaited(
+        _readSubagentTranscriptAsideAsync(filePath, stateCopy).then(
+          (res) {
+            _inFlight = false;
+            if (_disposed) return;
+            if (res != null) {
+              _applyReadResult(res);
+            }
+            if (!_disposed && _pendingPoll) {
+              _pendingPoll = false;
+              poll();
+            }
+          },
+          onError: (Object _) {
+            _inFlight = false;
+            if (_disposed) return;
+            if (_pendingPoll) {
+              _pendingPoll = false;
+              poll();
+            }
+          },
+        ),
+      );
       return;
     }
-    _lastMtime = stat.modified;
-    _lastSize = stat.size;
-    _unchangedPolls = 0;
 
-    final summary = summarizeWorkerTranscript(content);
+    final res = _readSubagentTranscriptIncremental(file.path, _state);
+    if (res == null) return;
+    _applyReadResult(res);
+  }
+
+  void _applyReadResult(_SubagentReadResult res) {
+    _state = res.state;
+    _lastMtime = res.modified;
+    _lastSize = res.size;
+    _unchangedPolls = 0;
+    if (res.bytesRead > 0) {
+      onBytesRead?.call(res.bytesRead);
+    }
+
+    final summary = res.summary;
     if (!summary.hasTranscript || summary.steps.isEmpty) {
       _missingPolls++;
       if (_forcedStopped || _missingPolls >= missingPollsToStop) {
@@ -2813,6 +4291,7 @@ class _SubagentTranscriptWatch {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _pendingPoll = false;
     _timer?.cancel();
     _timer = null;
   }

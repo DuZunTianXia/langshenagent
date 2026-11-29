@@ -305,6 +305,7 @@ class SettingsDialogState extends State<SettingsDialog> {
   /// Words a section is also found by in the search, beyond its name.
   static String keywords(BuildContext context, SettingsSection section) =>
       switch (section) {
+        SettingsSection.general => context.l10n.settingsGeneralKeywords,
         SettingsSection.appearance => context.l10n.settingsAppearanceKeywords,
         SettingsSection.antigravity =>
           'antigravity agy acp google account proxy 多账号 切换 代理 导入',

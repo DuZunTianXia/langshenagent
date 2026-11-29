@@ -5,8 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show VoidCallback;
 
 import 'package:bao_remote/acp.dart'
-    show AcpProcessTransport, AgyRelease, ManagedAgy;
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+    show AcpProcessTransport, AgyRelease, ManagedAgy, adoptLegacyAgyRoot;
+import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
 import 'package:bao_remote/server.dart' show parseAgyOAuthUrl;
 import 'package:path/path.dart' as p;
 
@@ -34,8 +34,24 @@ class LocalAgyRuntime implements AgyRuntime {
   final String? _rootOverride;
   final Future<Map<String, String>> Function() _environment;
 
-  String get root =>
-      _rootOverride ?? p.join(DataDirectory.current.path, 'antigravity');
+  static String? _adoptedForTarget;
+
+  String get root {
+    if (_rootOverride case final override?) return override;
+    final dir = p.join(DataDirectory.current.path, 'antigravity');
+    if (_adoptedForTarget != dir &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
+      _adoptedForTarget = dir;
+      final home = AppPaths.home(Platform.environment);
+      if (home.isNotEmpty) {
+        adoptLegacyAgyRoot(
+          legacyRoot: p.join(home, '.baocode-server', 'data', 'antigravity'),
+          targetRoot: dir,
+        );
+      }
+    }
+    return dir;
+  }
 
   ManagedAgy get _managed => ManagedAgy(root);
 
