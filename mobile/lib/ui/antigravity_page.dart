@@ -97,6 +97,24 @@ class _AgyAccount {
   String get normalizedPlan => (plan ?? '').trim().toUpperCase();
 }
 
+class _AgyModel {
+  const _AgyModel({
+    required this.id,
+    required this.name,
+    required this.enabled,
+  });
+
+  factory _AgyModel.fromJson(Map<String, Object?> json) => _AgyModel(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? (json['id'] as String? ?? ''),
+    enabled: json['enabled'] == true,
+  );
+
+  final String id;
+  final String name;
+  final bool enabled;
+}
+
 class _ProxyCheck {
   const _ProxyCheck({
     required this.hasConflict,
@@ -144,7 +162,11 @@ class _AntigravityPageState extends State<AntigravityPage> {
 
   String? _version;
   bool _enabled = false;
+  bool _togglingEnabled = false;
+  bool _refreshingModels = false;
+  List<_AgyModel> _models = const [];
   String _globalProxy = '';
+  int _autoRefreshMinutes = 0;
   String? _activeId;
   List<_AgyAccount> _accounts = const [];
   _ProxyCheck? _proxyCheck;
@@ -206,15 +228,21 @@ class _AntigravityPageState extends State<AntigravityPage> {
 
   void _applyState(Map<String, Object?> res) {
     final rawAccounts = res['accounts'] is List ? res['accounts'] as List : [];
+    final rawModels = res['models'] is List ? res['models'] as List : [];
     final rawCheck = res['proxyCheck'];
     setState(() {
       _version = res['version'] is String ? res['version'] as String : null;
       _enabled = res['enabled'] == true;
       _globalProxy = (res['proxy'] as String? ?? '').trim();
+      _autoRefreshMinutes = (res['autoRefreshMinutes'] as num?)?.toInt() ?? 0;
       _activeId = res['activeId'] is String ? res['activeId'] as String : null;
       _accounts = [
         for (final item in rawAccounts)
           if (item is Map) _AgyAccount.fromJson(Map<String, Object?>.from(item)),
+      ];
+      _models = [
+        for (final item in rawModels)
+          if (item is Map) _AgyModel.fromJson(Map<String, Object?>.from(item)),
       ];
       _proxyCheck = rawCheck is Map
           ? _ProxyCheck.fromJson(Map<String, Object?>.from(rawCheck))
@@ -222,6 +250,91 @@ class _AntigravityPageState extends State<AntigravityPage> {
       _loading = false;
       _error = null;
     });
+  }
+
+  Future<void> _setEnabled(bool value) async {
+    if (_togglingEnabled) return;
+    setState(() {
+      _togglingEnabled = true;
+      _enabled = value;
+    });
+    try {
+      await widget.link.agy({'action': 'setEnabled', 'enabled': value});
+    } on Object catch (failure) {
+      if (mounted) {
+        setState(() => _enabled = !value);
+        showBToast(context, _formatError(failure), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _togglingEnabled = false);
+    }
+  }
+
+  Future<void> _toggleModel(_AgyModel model, bool enabled) async {
+    try {
+      final res = await widget.link.agy({
+        'action': 'toggleModel',
+        'id': model.id,
+        'enabled': enabled,
+      });
+      if (!mounted) return;
+      final rawModels = res['models'] is List ? res['models'] as List : null;
+      if (rawModels != null) {
+        setState(() {
+          _models = [
+            for (final item in rawModels)
+              if (item is Map)
+                _AgyModel.fromJson(Map<String, Object?>.from(item)),
+          ];
+        });
+      }
+    } on Object catch (failure) {
+      if (mounted) showBToast(context, _formatError(failure), isError: true);
+    }
+  }
+
+  Future<void> _setAllModels(bool enabled) async {
+    try {
+      final res = await widget.link.agy({
+        'action': 'setAllModels',
+        'enabled': enabled,
+      });
+      if (!mounted) return;
+      final rawModels = res['models'] is List ? res['models'] as List : null;
+      if (rawModels != null) {
+        setState(() {
+          _models = [
+            for (final item in rawModels)
+              if (item is Map)
+                _AgyModel.fromJson(Map<String, Object?>.from(item)),
+          ];
+        });
+      }
+    } on Object catch (failure) {
+      if (mounted) showBToast(context, _formatError(failure), isError: true);
+    }
+  }
+
+  Future<void> _refreshModels() async {
+    if (_refreshingModels) return;
+    setState(() => _refreshingModels = true);
+    try {
+      final res = await widget.link.agy({'action': 'refreshModels'});
+      if (!mounted) return;
+      final rawModels = res['models'] is List ? res['models'] as List : [];
+      setState(() {
+        _models = [
+          for (final item in rawModels)
+            if (item is Map)
+              _AgyModel.fromJson(Map<String, Object?>.from(item)),
+        ];
+      });
+      showBToast(context, '已刷新 ${_models.length} 个模型');
+    } on Object catch (failure) {
+      if (mounted) showBToast(context, _formatError(failure), isError: true);
+    } finally {
+      if (mounted) setState(() => _refreshingModels = false);
+    }
   }
 
   Future<void> _probeExitIp() async {
@@ -886,6 +999,7 @@ class _AntigravityPageState extends State<AntigravityPage> {
   Future<void> _showGlobalSettingsSheet() async {
     final proxyCtrl = TextEditingController(text: _globalProxy);
     var enabled = _enabled;
+    var autoRefresh = _autoRefreshMinutes;
     var testing = false;
     var saving = false;
     bool? testOk;
@@ -985,6 +1099,88 @@ class _AntigravityPageState extends State<AntigravityPage> {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '后台定时自动刷新配额（电脑端定时拉取）',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (minutes, label) in const [
+                    (0, '关闭'),
+                    (5, '5 分钟'),
+                    (10, '10 分钟'),
+                    (15, '15 分钟'),
+                    (30, '30 分钟'),
+                    (60, '60 分钟'),
+                  ])
+                    GestureDetector(
+                      onTap: () async {
+                        if (autoRefresh == minutes) return;
+                        PhonePlatform.haptic('selection');
+                        final prev = autoRefresh;
+                        setSheetState(() => autoRefresh = minutes);
+                        try {
+                          await widget.link.agy({
+                            'action': 'setAutoRefresh',
+                            'minutes': minutes,
+                          });
+                          if (mounted) {
+                            setState(() => _autoRefreshMinutes = minutes);
+                          }
+                        } on Object catch (failure) {
+                          setSheetState(() => autoRefresh = prev);
+                          if (mounted) {
+                            showBToast(
+                              context,
+                              _formatError(failure),
+                              isError: true,
+                            );
+                          }
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: autoRefresh == minutes
+                              ? AppColors.accent.withValues(
+                                  alpha: MdTheme.dark ? 0.2 : 0.14,
+                                )
+                              : AppColors.bubbleFill,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: autoRefresh == minutes
+                                ? AppColors.accent
+                                : AppColors.partBorder,
+                            width: autoRefresh == minutes ? 1.1 : 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: autoRefresh == minutes
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: autoRefresh == minutes
+                                ? AppColors.accent
+                                : AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 14),
               Text(
@@ -1233,6 +1429,8 @@ class _AntigravityPageState extends State<AntigravityPage> {
                             probing: _probingIp,
                             onProbe: _probeExitIp,
                           ),
+                        _buildEnableAndModelsCard(),
+                        const SizedBox(height: 10),
                         _buildSummaryBar(),
                         const SizedBox(height: 10),
                         _buildSearchAndFilters(),
@@ -1284,6 +1482,135 @@ class _AntigravityPageState extends State<AntigravityPage> {
     );
   }
 
+  Widget _buildEnableAndModelsCard() {
+    final enabledCount = _models.where((m) => m.enabled).length;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.partBorder, width: 0.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '启用 Antigravity',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _enabled
+                          ? '已启用 · 可用模型 $enabledCount/${_models.length}'
+                          : '已停用',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _enabled ? AppColors.added : AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch.adaptive(
+                value: _enabled,
+                onChanged: _togglingEnabled ? null : _setEnabled,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Divider(height: 1, color: AppColors.partBorder),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Text(
+                '模型配置',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (_models.isNotEmpty) ...[
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () => _setAllModels(true),
+                  child: const Text('全选', style: TextStyle(fontSize: 12)),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () => _setAllModels(false),
+                  child: const Text('全不选', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: _refreshingModels ? null : _refreshModels,
+                icon: _refreshingModels
+                    ? SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: AppColors.accent,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 15),
+                label: const Text('刷新模型', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          if (_models.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '暂无可用模型，请点击右上角「刷新模型」拉取。',
+                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            )
+          else ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final model in _models)
+                  FilterChip(
+                    selected: model.enabled,
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      model.name,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onSelected: (v) => _toggleModel(model, v),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildSummaryBar() {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -1306,7 +1633,7 @@ class _AntigravityPageState extends State<AntigravityPage> {
           Expanded(
             child: Text(
               _enabled
-                  ? '渠道已启用 · ${_accounts.length} 个账号'
+                  ? '渠道已启用 · ${_accounts.length} 个账号${_autoRefreshMinutes > 0 ? ' · 每$_autoRefreshMinutes分刷新' : ''}'
                   : '渠道未启用 · 点击右上角设置开启',
               style: TextStyle(
                 fontSize: 12.5,

@@ -24432,6 +24432,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clear'**
   String get remoteClearSearch;
+
+  /// No description provided for @generalSettingsAutoKeepChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Keep File Changes'**
+  String get generalSettingsAutoKeepChanges;
+
+  /// No description provided for @generalSettingsAutoKeepChangesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically keep files edited by the agent after each turn, hiding the pending Keep/Undo bar on both desktop and mobile.'**
+  String get generalSettingsAutoKeepChangesDescription;
 }
 
 class _AppLocalizationsDelegate

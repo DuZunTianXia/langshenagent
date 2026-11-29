@@ -334,6 +334,15 @@ class RemoteAgyRuntime implements AgyRuntime {
   String exportAccountsJson({Set<String>? ids}) => '[]';
 
   @override
+  int get autoRefreshMinutes => 0;
+
+  @override
+  void setAutoRefreshMinutes(int minutes) {}
+
+  @override
+  Stream<void> get onAccountsChanged => const Stream.empty();
+
+  @override
   Future<AgyManualSignIn> startManualSignIn() => Future.error(
     const AgyUnavailable(
       'Remote SSH Antigravity uses its inline sign-in card',

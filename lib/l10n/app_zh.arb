@@ -4067,5 +4067,7 @@
   "remoteFileHostDialogSubtitle": "选择主机以浏览其文件",
   "remoteHostSearchPlaceholder": "筛选主机，或直接输入 user@host[:port]",
   "remoteNoMatchingHosts": "没有匹配的主机",
-  "remoteClearSearch": "清空"
+  "remoteClearSearch": "清空",
+  "generalSettingsAutoKeepChanges": "自动保留智能体改动",
+  "generalSettingsAutoKeepChangesDescription": "每轮对话结束后自动保留智能体修改的文件，桌面端与移动端不再常驻显示待保留/撤回提示条。"
 }

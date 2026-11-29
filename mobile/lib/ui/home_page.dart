@@ -18,6 +18,7 @@ import 'files_page.dart';
 import 'md/md_theme.dart';
 import 'widgets.dart';
 import 'pair_page.dart';
+import 'remote_screen_page.dart';
 import 'settings_page.dart';
 import 'update_dialog.dart';
 import 'link_status.dart';
@@ -142,11 +143,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           },
         ),
         actions: [
+          if (link != null) RemoteScreenActionButton(link: link),
           _PlusMenu(
             link: link,
             onPair: () => Navigator.of(
               context,
             ).push(MaterialPageRoute(builder: (_) => const PairPage())),
+            onRemoteScreen: link == null || link.phase != PhonePhase.online
+                ? null
+                : () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => RemoteScreenPage(link: link),
+                    ),
+                  ),
             onNewChat: link == null ? null : () => _newChat(link),
             onNewGroup: link == null
                 ? null
@@ -606,6 +615,7 @@ class _PlusMenu extends StatelessWidget {
   const _PlusMenu({
     this.link,
     this.onPair,
+    this.onRemoteScreen,
     this.onNewChat,
     this.onNewGroup,
     this.onAddBot,
@@ -613,6 +623,7 @@ class _PlusMenu extends StatelessWidget {
 
   final PhoneLink? link;
   final VoidCallback? onPair;
+  final VoidCallback? onRemoteScreen;
   final VoidCallback? onNewChat;
   final VoidCallback? onNewGroup;
   final VoidCallback? onAddBot;
@@ -625,6 +636,8 @@ class _PlusMenu extends StatelessWidget {
       final action = await showBActions<String>(
         context,
         actions: [
+          if (onRemoteScreen != null)
+            (Icons.desktop_windows_outlined, '远程屏幕', '查看或操作电脑屏幕', 'screen'),
           if (onNewChat != null)
             (Icons.chat_bubble_outline, '新建对话', '选择项目开始新对话', 'chat'),
           if (onNewGroup != null)
@@ -634,7 +647,9 @@ class _PlusMenu extends StatelessWidget {
           (Icons.add_link, '配对新电脑', '扫码或粘贴链接配对', 'pair'),
         ],
       );
-      if (action == 'chat') {
+      if (action == 'screen') {
+        onRemoteScreen?.call();
+      } else if (action == 'chat') {
         onNewChat?.call();
       } else if (action == 'group') {
         onNewGroup?.call();

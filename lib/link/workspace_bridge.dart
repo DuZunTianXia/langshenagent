@@ -2240,7 +2240,12 @@ class WorkspaceBridge {
           'enabled': provider?.enabled ?? false,
           'proxy': provider?.baseUrl ?? '',
           'activeId': runtime.activeAccountId,
+          'autoRefreshMinutes': runtime.autoRefreshMinutes,
           'accounts': [for (final s in runtime.accounts) s.toJson()],
+          'models': [
+            for (final m in provider?.sortedModels ?? const <ProviderModel>[])
+              {'id': m.id, 'name': m.displayName, 'enabled': m.enabled},
+          ],
           'proxyCheck': checkJson(check),
         };
       case 'switch':
@@ -2319,6 +2324,74 @@ class WorkspaceBridge {
         final provider = await ensureAgyProvider();
         await ModelProviders.current.save(provider.copyWith(enabled: enabled));
         return {'ok': true, 'enabled': enabled};
+      case 'toggleModel':
+        final modelId = (params['id'] as String? ?? '').trim();
+        final enabled = params['enabled'] == true;
+        final provider = await ensureAgyProvider();
+        final existing = provider.models.where((m) => m.id == modelId).firstOrNull;
+        if (existing == null) {
+          throw LinkRemoteException(LinkErrors.notFound, 'No model $modelId');
+        }
+        final next = provider.withModel(existing.copyWith(enabled: enabled));
+        await ModelProviders.current.save(next);
+        return {
+          'ok': true,
+          'models': [
+            for (final m in next.sortedModels)
+              {'id': m.id, 'name': m.displayName, 'enabled': m.enabled},
+          ],
+        };
+      case 'setAllModels':
+        final enabled = params['enabled'] == true;
+        final provider = await ensureAgyProvider();
+        final next = provider.copyWith(
+          models: [
+            for (final m in provider.models) m.copyWith(enabled: enabled),
+          ],
+        );
+        await ModelProviders.current.save(next);
+        return {
+          'ok': true,
+          'models': [
+            for (final m in next.sortedModels)
+              {'id': m.id, 'name': m.displayName, 'enabled': m.enabled},
+          ],
+        };
+      case 'refreshModels':
+        final provider = await ensureAgyProvider();
+        final remotes = await runtime.models();
+        final byId = {for (final m in provider.models) m.id: m};
+        final merged = <ProviderModel>[
+          for (final remote in remotes)
+            if (byId[remote.id] case final kept?)
+              kept.copyWith(
+                label: () => remote.label.isEmpty ? kept.label : remote.label,
+                efforts: () =>
+                    remote.efforts.isEmpty ? kept.efforts : remote.efforts,
+              )
+            else
+              ProviderModel(
+                id: remote.id,
+                label: remote.label.isEmpty ? null : remote.label,
+                efforts: remote.efforts.isEmpty ? null : remote.efforts,
+                enabled: true,
+              ),
+          for (final kept in provider.models)
+            if (remotes.every((r) => r.id != kept.id)) kept,
+        ];
+        final next = provider.copyWith(models: merged);
+        await ModelProviders.current.save(next);
+        return {
+          'ok': true,
+          'models': [
+            for (final m in next.sortedModels)
+              {'id': m.id, 'name': m.displayName, 'enabled': m.enabled},
+          ],
+        };
+      case 'setAutoRefresh':
+        final minutes = (params['minutes'] as num?)?.toInt() ?? 0;
+        runtime.setAutoRefreshMinutes(minutes);
+        return {'ok': true, 'autoRefreshMinutes': runtime.autoRefreshMinutes};
       case 'testProxy':
         final proxy = params['proxy'] as String? ?? '';
         final res = await runtime.testProxy(proxy);

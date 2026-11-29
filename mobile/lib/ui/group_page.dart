@@ -14,6 +14,7 @@ import '../phone_platform.dart';
 import 'items/image_preview.dart';
 import 'link_status.dart';
 import 'md/md_theme.dart';
+import 'remote_screen_page.dart';
 import 'widgets.dart';
 import '../ui/markdown.dart';
 
@@ -262,6 +263,9 @@ class _GroupPageState extends State<GroupPage> {
               ),
           ],
         ),
+        actions: [
+          RemoteScreenActionButton(link: widget.link),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(0.5),
           child: Divider(height: 0.5, color: AppColors.partBorder),

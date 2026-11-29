@@ -23,6 +23,14 @@ import 'reply_suggestions.dart';
 import 'review/change_review.dart';
 import 'review/review_store.dart';
 
+/// Whether agent file changes are kept automatically at the end of each turn
+/// so neither desktop nor mobile accumulates pending Keep/Undo strips.
+abstract final class AutoKeepChangesSetting {
+  static const settingKey = 'chat.autoKeepChanges';
+  static bool Function() current = () => false;
+  static bool enabled(Object? raw) => raw == true;
+}
+
 /// Opens the review of a project's changes (see [ChangeReview.open]).
 typedef ChangeReviewOpener = Future<ChangeReview?> Function(
   String root, {
@@ -265,6 +273,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void _reviewEvent(KernelEvent event) {
+    if (event is TurnEnded && AutoKeepChangesSetting.current()) {
+      final review = _review;
+      if (review != null) {
+        review.session = sessionId;
+        unawaited(review.look());
+      }
+      keepAllChanges();
+      return;
+    }
     final review = _review;
     if (review == null) return;
     review.session = sessionId;

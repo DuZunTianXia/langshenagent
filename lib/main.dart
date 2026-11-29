@@ -21,6 +21,7 @@ import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
+import 'chat/chat_session.dart' show AutoKeepChangesSetting;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
@@ -523,6 +524,9 @@ void followSettingsFiles(SettingsFiles files) {
   );
   PromptSuggestions.current = () =>
       PromptSuggestions.enabled(files.settings[PromptSuggestions.settingKey]);
+  AutoKeepChangesSetting.current = () => AutoKeepChangesSetting.enabled(
+    files.settings[AutoKeepChangesSetting.settingKey],
+  );
   // The composer's Polish button, shown or not as it changes.
   ComposerPolishSetting.current = () => ComposerPolishSetting.enabled(
     files.settings[ComposerPolishSetting.settingKey],
@@ -613,6 +617,8 @@ void followSettingsFiles(SettingsFiles files) {
     }
     return null;
   };
+  // Trigger background auto-refresh timer if configured in accounts/index.json.
+  AgyRuntime.local.autoRefreshMinutes;
   // The upstream that follows magpie: its models got again as it starts,
   // and now and then.
   MagpieFollow.current = MagpieFollow()..start();

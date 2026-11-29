@@ -263,7 +263,7 @@ void X11CaptureLoop(PluginState* state,
   state->force_idr.store(true);
 
   while (state->capture_running.load()) {
-    const int32_t fps = std::clamp<int32_t>(state->target_fps.load(), 1, 60);
+    const int32_t fps = std::clamp<int32_t>(state->target_fps.load(), 1, 120);
     const auto frame_interval = std::chrono::milliseconds(1000 / fps);
     const auto now = std::chrono::steady_clock::now();
     if (now - last_tp < frame_interval) {
@@ -338,7 +338,7 @@ bool StartCaptureInternal(PluginState* state,
   }
 
   CaptureConfig resolved = cfg;
-  resolved.fps = std::clamp<int32_t>(cfg.fps, 1, 60);
+  resolved.fps = std::clamp<int32_t>(cfg.fps, 1, 120);
   resolved.bitrate_kbps = std::clamp<int32_t>(cfg.bitrate_kbps, 150, 20000);
   state->active_config = resolved;
   state->target_fps.store(resolved.fps);
@@ -355,7 +355,7 @@ bool StartCaptureInternal(PluginState* state,
     auto on_frame = [state](const uint8_t* i420, size_t len, int32_t fw,
                             int32_t fh) {
       if (!state->capture_running.load()) return;
-      const int32_t fps = std::clamp<int32_t>(state->target_fps.load(), 1, 60);
+      const int32_t fps = std::clamp<int32_t>(state->target_fps.load(), 1, 120);
       const auto now = std::chrono::steady_clock::now();
       if (!state->force_idr.load() &&
           now - state->wayland_last_tp < std::chrono::milliseconds(1000 / fps)) {
@@ -623,7 +623,7 @@ static void handle_method_call(BaoScreenPlugin* self,
         }
       }
       if (HasKey(args, "fps")) {
-        next.fps = std::clamp<int32_t>(GetIntArg(args, "fps", next.fps), 1, 60);
+        next.fps = std::clamp<int32_t>(GetIntArg(args, "fps", next.fps), 1, 120);
         state->target_fps.store(next.fps);
       }
       if (HasKey(args, "bitrateKbps")) {

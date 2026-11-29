@@ -14273,4 +14273,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteClearSearch => '清空';
+
+  @override
+  String get generalSettingsAutoKeepChanges => '自动保留智能体改动';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      '每轮对话结束后自动保留智能体修改的文件，桌面端与移动端不再常驻显示待保留/撤回提示条。';
 }

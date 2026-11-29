@@ -46,6 +46,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  bao_screen:
+    dependency: "direct main"
+    description:
+      path: "../packages/bao_screen"
+      relative: true
+    source: path
+    version: "0.1.0"
   bonsoir:
     dependency: "direct main"
     description:

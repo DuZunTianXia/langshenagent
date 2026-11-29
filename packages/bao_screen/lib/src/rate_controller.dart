@@ -315,7 +315,7 @@ class ScreenRateController {
     return ScreenStreamProfile(
       maxWidth: _clampPositive(override.maxWidth, base.maxWidth, 320, 3840),
       maxHeight: _clampPositive(override.maxHeight, base.maxHeight, 240, 2160),
-      fps: _clampPositive(override.fps, base.fps, minFps, 60),
+      fps: _clampPositive(override.fps, base.fps, minFps, 120),
       bitrateKbps: _clampPositive(
         override.bitrateKbps,
         base.bitrateKbps,

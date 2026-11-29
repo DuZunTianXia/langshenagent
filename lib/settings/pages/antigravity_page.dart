@@ -77,6 +77,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   final Set<String> _selectedIds = {};
   final Set<String> _refreshingIds = {};
   bool _refreshingAll = false;
+  StreamSubscription<void>? _accountsChangedSub;
   String? _toastMessage;
   bool _toastError = false;
 
@@ -92,12 +93,16 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     super.initState();
     _proxyController = TextEditingController(text: _provider?.baseUrl ?? '');
     widget.providers.addListener(_onProvidersChanged);
+    _accountsChangedSub = _runtime.onAccountsChanged.listen((_) {
+      if (mounted) setState(() {});
+    });
     unawaited(_load());
   }
 
   @override
   void dispose() {
     widget.providers.removeListener(_onProvidersChanged);
+    unawaited(_accountsChangedSub?.cancel());
     if (_cancelSignIn case final cancel? when !cancel.isCompleted) {
       cancel.complete();
     }
@@ -1026,6 +1031,10 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
           _toolbarCard(allSlots.length, allTags),
           const SizedBox(height: 12),
 
+          // 1.5 Always-visible Antigravity enable switch & models config card
+          _enableAndModelsCard(),
+          const SizedBox(height: 12),
+
           // 2. Global proxy / TUN conflict warning banner
           if (_proxyCheck case final check?
               when check.hasConflict || check.directIp != null || check.proxyIp != null) ...[
@@ -1254,6 +1263,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
             spinning: _refreshingAll,
             onTap: _refreshingAll ? null : () => unawaited(_refreshAllQuotas()),
           ),
+          _buildAutoRefreshButton(),
           _toolbarIconButton(
             icon: _privacyMode ? Codicons.eyeClosed : Codicons.eye,
             tooltip: _privacyMode ? '关闭隐私遮罩' : '开启隐私遮罩',
@@ -1286,6 +1296,80 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                 setState(() => _showSettingsPanel = !_showSettingsPanel),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildAutoRefreshButton() {
+    const intervals = <(int, String)>[
+      (0, '关闭自动刷新'),
+      (5, '每 5 分钟刷新'),
+      (10, '每 10 分钟刷新'),
+      (15, '每 15 分钟刷新'),
+      (30, '每 30 分钟刷新'),
+      (60, '每 60 分钟刷新'),
+    ];
+    final current = _runtime.autoRefreshMinutes;
+    final active = current > 0;
+    final accent = themeColors['focusBorder'];
+
+    return PopupMenuButton<int>(
+      tooltip: active ? '定时刷新配额：每 $current 分钟' : '定时刷新配额（已关闭）',
+      onSelected: (minutes) {
+        _runtime.setAutoRefreshMinutes(minutes);
+        setState(() {});
+        _notify(
+          minutes > 0 ? '已开启后台定时刷新：每 $minutes 分钟自动更新配额' : '已关闭定时刷新配额',
+        );
+      },
+      itemBuilder: (_) => [
+        for (final (minutes, label) in intervals)
+          PopupMenuItem<int>(
+            value: minutes,
+            child: Row(
+              children: [
+                Icon(
+                  current == minutes ? Codicons.check : Codicons.clock,
+                  size: 13,
+                  color: current == minutes
+                      ? accent
+                      : SettingsColors.iconTertiary,
+                ),
+                const SizedBox(width: 8),
+                Text(label, style: SettingsText.label),
+              ],
+            ),
+          ),
+      ],
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.14) : SettingsColors.card,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? accent.withValues(alpha: 0.5) : SettingsColors.stroke,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Codicons.clock,
+              size: 13,
+              color: active ? accent : SettingsColors.iconTertiary,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              active ? '${current}m' : '定时',
+              style: SettingsText.label.copyWith(
+                fontSize: 11.5,
+                color: active ? accent : SettingsColors.textSecondary,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2378,32 +2462,128 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
             ),
           ],
 
-          // Row 3: Available models chips
-          if (provider != null && provider.sortedModels.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Text(
-              '可用模型（已启用 ${provider.enabledModels.length}/${provider.sortedModels.length}，点击切换）',
-              style: SettingsText.description,
-            ),
-            const SizedBox(height: 6),
+          // Row 3 moved to always-visible _enableAndModelsCard() above.
+        ],
+      ),
+    );
+  }
+
+  Widget _enableAndModelsCard() {
+    final provider = _provider;
+    final enabled = provider?.enabled ?? false;
+    final models = provider?.sortedModels ?? const <ProviderModel>[];
+    final enabledCount = provider?.enabledModels.length ?? 0;
+    final version = _version;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      decoration: BoxDecoration(
+        color: SettingsColors.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: SettingsColors.stroke),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '启用 Antigravity (ACP)',
+                    style: SettingsText.label.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IdeSwitch(
+                    value: enabled,
+                    semanticLabel: '启用 Antigravity (ACP)',
+                    onChanged: (value) async {
+                      final p = await _ensureProvider();
+                      await widget.providers.save(p.copyWith(enabled: value));
+                    },
+                  ),
+                ],
+              ),
+              Text(
+                enabled
+                    ? '已启用 · 模型 $enabledCount/${models.length}'
+                    : '已停用',
+                style: SettingsText.description.copyWith(
+                  color: enabled ? AppColors.added : SettingsColors.textTertiary,
+                ),
+              ),
+              if (version != null)
+                IdeButton(
+                  label: '刷新模型',
+                  icon: Codicons.refresh,
+                  secondary: true,
+                  spinning: _busy,
+                  onPressed: _busy ? null : () => unawaited(_list()),
+                ),
+              if (provider != null && models.isNotEmpty) ...[
+                IdeButton(
+                  label: '全选',
+                  secondary: true,
+                  onPressed: () => unawaited(
+                    widget.providers.save(
+                      provider.copyWith(
+                        models: [
+                          for (final m in provider.models)
+                            m.copyWith(enabled: true),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                IdeButton(
+                  label: '全不选',
+                  secondary: true,
+                  onPressed: () => unawaited(
+                    widget.providers.save(
+                      provider.copyWith(
+                        models: [
+                          for (final m in provider.models)
+                            m.copyWith(enabled: false),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (provider != null && models.isNotEmpty) ...[
+            const SizedBox(height: 10),
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final model in provider.sortedModels)
+                for (final model in models)
                   FilterChip(
                     selected: model.enabled,
                     label: Text(
                       model.displayName,
                       style: SettingsText.description.copyWith(fontSize: 11.5),
                     ),
-                    onSelected: (enabled) => unawaited(
+                    onSelected: (value) => unawaited(
                       widget.providers.save(
-                        provider.withModel(model.copyWith(enabled: enabled)),
+                        provider.withModel(model.copyWith(enabled: value)),
                       ),
                     ),
                   ),
               ],
+            ),
+          ] else if (version != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              '尚未拉取到可用模型，请先登录账号后点击「刷新模型」。',
+              style: SettingsText.description,
             ),
           ],
         ],

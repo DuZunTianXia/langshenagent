@@ -56,7 +56,74 @@ class LocalAgyRuntime implements AgyRuntime {
   ManagedAgy get _managed => ManagedAgy(root);
 
   AgyAccountStore? _accountStore;
-  AgyAccountStore get _accounts => _accountStore ??= AgyAccountStore(root);
+  AgyAccountStore get _accounts {
+    final store = _accountStore ??= AgyAccountStore(root);
+    _initAutoRefreshIfNeeded(store);
+    return store;
+  }
+
+  final _accountsChanged = StreamController<void>.broadcast();
+  Timer? _autoRefreshTimer;
+  bool _autoRefreshInitialized = false;
+  bool _autoRefreshing = false;
+
+  void _initAutoRefreshIfNeeded(AgyAccountStore store) {
+    if (_autoRefreshInitialized) return;
+    _autoRefreshInitialized = true;
+    final minutes = store.autoRefreshMinutes;
+    if (minutes > 0) {
+      _scheduleAutoRefresh(minutes);
+    }
+  }
+
+  void _notifyAccountsChanged() {
+    if (!_accountsChanged.isClosed) {
+      _accountsChanged.add(null);
+    }
+  }
+
+  void _scheduleAutoRefresh(int minutes) {
+    _autoRefreshTimer?.cancel();
+    _autoRefreshTimer = null;
+    if (minutes <= 0) return;
+    _autoRefreshTimer = Timer.periodic(
+      Duration(minutes: minutes),
+      (_) => unawaited(_runAutoRefresh()),
+    );
+  }
+
+  Future<void> _runAutoRefresh() async {
+    if (_autoRefreshing) return;
+    _autoRefreshing = true;
+    try {
+      final list = List<AgyAccountSlot>.from(_accounts.accounts);
+      for (final slot in list) {
+        final rt = slot.refreshToken?.trim() ?? '';
+        if (rt.isEmpty) continue;
+        try {
+          await refreshAccountQuota(slot.id);
+        } on Object {
+          // Keep refreshing remaining accounts even if one fails.
+        }
+      }
+    } finally {
+      _autoRefreshing = false;
+    }
+  }
+
+  @override
+  int get autoRefreshMinutes => _accounts.autoRefreshMinutes;
+
+  @override
+  void setAutoRefreshMinutes(int minutes) {
+    final clamped = minutes < 0 ? 0 : minutes;
+    _accounts.autoRefreshMinutes = clamped;
+    _scheduleAutoRefresh(clamped);
+    _notifyAccountsChanged();
+  }
+
+  @override
+  Stream<void> get onAccountsChanged => _accountsChanged.stream;
 
   /// agy's `--gemini-dir`: isolated per active account slot so switching
   /// accounts swaps credentials cleanly without restarting the app.
@@ -378,13 +445,14 @@ class LocalAgyRuntime implements AgyRuntime {
       // 2. Fetch plan tier + project via loadCodeAssist.
       Future<Map<String, Object?>?> postCodeAssist(
         String method,
-        Map<String, Object?> body,
-      ) async {
+        Map<String, Object?> body, {
+        String? userAgent,
+      }) async {
         final req = await client.postUrl(endpoints.method(method));
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $accessToken');
         req.headers.set(
           HttpHeaders.userAgentHeader,
-          antigravityUserAgent(antigravityFallbackVersion),
+          userAgent ?? antigravityUserAgent(antigravityFallbackVersion),
         );
         req.headers.contentType = ContentType.json;
         req.write(jsonEncode(body));
@@ -402,14 +470,28 @@ class LocalAgyRuntime implements AgyRuntime {
       final projectId = load?.project ?? slot.projectId;
       final plan = _shortPlan(load?.plan ?? load?.paidTier ?? load?.tier);
 
-      // 3. Fetch available models + quotaInfo.
-      final modelsJson = await postCodeAssist('fetchAvailableModels', {
-        if (projectId != null && projectId.isNotEmpty) 'project': projectId,
-      });
-      final parsedModels = modelsJson != null
-          ? parseAntigravityModels(modelsJson)
-          : const <AntigravityModel>[];
-      final tiles = _summarizeQuotaTiles(parsedModels);
+      // 3. Fetch official 5h + weekly quota summary (Gemini & Claude).
+      // `antigravity/hub/2.24.0` ensures daily-cloudcode-pa returns both
+      // Gemini and 3p (Claude) 5h/weekly buckets.
+      final summaryJson = await postCodeAssist(
+        'retrieveUserQuotaSummary',
+        {if (projectId != null && projectId.isNotEmpty) 'project': projectId},
+        userAgent: 'antigravity/hub/2.24.0',
+      );
+      var tiles = summaryJson != null
+          ? parseQuotaSummaryTiles(summaryJson)
+          : const <AgyQuotaTile>[];
+
+      // Fallback to fetchAvailableModels only if summary returned nothing.
+      if (tiles.isEmpty) {
+        final modelsJson = await postCodeAssist('fetchAvailableModels', {
+          if (projectId != null && projectId.isNotEmpty) 'project': projectId,
+        });
+        final parsedModels = modelsJson != null
+            ? parseAntigravityModels(modelsJson)
+            : const <AntigravityModel>[];
+        tiles = _summarizeQuotaTiles(parsedModels);
+      }
 
       _accounts.updateSlot(
         id,
@@ -428,10 +510,88 @@ class LocalAgyRuntime implements AgyRuntime {
         expiry: expiry,
       );
       if (id == _accounts.activeId) dropSpare();
+      _notifyAccountsChanged();
       return _accounts.byId(id);
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Parses `v1internal:retrieveUserQuotaSummary` into the canonical 4 tiles:
+  /// `Gemini · 5h`, `Gemini · 周额度`, `Claude · 5h`, `Claude · 周额度`.
+  static List<AgyQuotaTile> parseQuotaSummaryTiles(Map<String, Object?> json) {
+    final groups = json['groups'];
+    if (groups is! List) return const [];
+
+    AgyQuotaTile? gemini5h;
+    AgyQuotaTile? geminiWeekly;
+    AgyQuotaTile? claude5h;
+    AgyQuotaTile? claudeWeekly;
+
+    for (final rawGroup in groups) {
+      if (rawGroup is! Map) continue;
+      final groupName = '${rawGroup['displayName'] ?? ''}'.toLowerCase();
+      final buckets = rawGroup['buckets'];
+      if (buckets is! List) continue;
+      for (final rawBucket in buckets) {
+        if (rawBucket is! Map) continue;
+        final bucketId = '${rawBucket['bucketId'] ?? ''}'.toLowerCase();
+        final window = '${rawBucket['window'] ?? ''}'.toLowerCase();
+        final remaining = rawBucket['remainingFraction'];
+        if (remaining is! num) continue;
+        final pct = (remaining.toDouble().clamp(0.0, 1.0) * 100).round();
+        final resetRaw = rawBucket['resetTime'];
+        final resetsAt = resetRaw is String
+            ? DateTime.tryParse(resetRaw)
+            : null;
+
+        final isWeekly =
+            window.contains('week') || bucketId.contains('weekly');
+        final isFiveHour =
+            window.contains('5h') ||
+            window.contains('five') ||
+            bucketId.contains('5h');
+        final isGemini =
+            bucketId.contains('gemini') || groupName.contains('gemini');
+        final isClaude =
+            bucketId.startsWith('3p') ||
+            bucketId.contains('claude') ||
+            groupName.contains('claude');
+
+        if (isGemini && isFiveHour) {
+          gemini5h = AgyQuotaTile(
+            label: 'Gemini · 5h',
+            percentage: pct,
+            resetsAt: resetsAt,
+          );
+        } else if (isGemini && isWeekly) {
+          geminiWeekly = AgyQuotaTile(
+            label: 'Gemini · 周额度',
+            percentage: pct,
+            resetsAt: resetsAt,
+          );
+        } else if (isClaude && isFiveHour) {
+          claude5h = AgyQuotaTile(
+            label: 'Claude · 5h',
+            percentage: pct,
+            resetsAt: resetsAt,
+          );
+        } else if (isClaude && isWeekly) {
+          claudeWeekly = AgyQuotaTile(
+            label: 'Claude · 周额度',
+            percentage: pct,
+            resetsAt: resetsAt,
+          );
+        }
+      }
+    }
+
+    return [
+      ?gemini5h,
+      ?geminiWeekly,
+      ?claude5h,
+      ?claudeWeekly,
+    ];
   }
 
   static String? _shortPlan(String? raw) {
@@ -452,17 +612,12 @@ class LocalAgyRuntime implements AgyRuntime {
       final lower = m.id.toLowerCase();
       final String group;
       if (lower.contains('claude')) {
-        group = lower.contains('opus') || lower.contains('thinking')
-            ? 'Claude · Pro'
-            : 'Claude';
+        group = 'Claude · 5h';
       } else if (lower.contains('gemini')) {
-        if (lower.contains('flash')) {
-          group = 'Gemini · Flash';
-        } else {
-          group = 'Gemini · Pro';
-        }
+        group = 'Gemini · 5h';
       } else {
-        group = m.label ?? m.id;
+        // Ignore deprecated/3p non-Claude models such as GPT-OSS.
+        continue;
       }
       final prev = buckets[group];
       if (prev == null) {

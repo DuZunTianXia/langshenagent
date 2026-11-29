@@ -362,8 +362,15 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   Widget _list(BuildContext context) {
     final l10n = context.l10n;
-    // The newest such: one imported later takes the place of one before.
-    final providers = _providers.providers;
+    // Antigravity has its own dedicated settings page; hide it from the
+    // general upstreams list while keeping its enabled models available in
+    // default model pickers above.
+    final providers = [
+      for (final provider in _providers.providers)
+        if (provider.protocol != ProviderProtocol.agy &&
+            provider.protocol != ProviderProtocol.antigravity)
+          provider,
+    ];
     ModelProvider? pinned;
     for (final provider in providers) {
       if (_listedHosts.contains(provider.host.toLowerCase())) pinned = provider;
@@ -1800,12 +1807,15 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
           entries: () => [
             for (final value in ProviderProtocol.values)
-              IdeMenuAction(
-                ModelsSettingsPage.protocolName(context, value),
-                enabled: value.selectable || value == provider.protocol,
-                checked: value == provider.protocol,
-                onSelected: () => unawaited(_setProtocol(value)),
-              ),
+              if ((value != ProviderProtocol.agy &&
+                      value != ProviderProtocol.antigravity) ||
+                  value == provider.protocol)
+                IdeMenuAction(
+                  ModelsSettingsPage.protocolName(context, value),
+                  enabled: value.selectable || value == provider.protocol,
+                  checked: value == provider.protocol,
+                  onSelected: () => unawaited(_setProtocol(value)),
+                ),
           ],
         ),
       ),

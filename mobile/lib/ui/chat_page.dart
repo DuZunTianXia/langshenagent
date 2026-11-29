@@ -28,6 +28,7 @@ import '../chat/chat_models.dart'
         UserMessageItem;
 import 'agent_page.dart';
 import 'bot_edit_page.dart';
+import 'remote_screen_page.dart';
 import 'file_viewer.dart';
 import 'items/agent_step.dart';
 import 'items/image_preview.dart';
@@ -82,6 +83,7 @@ class _ChatPageState extends State<ChatPage> {
   bool _opening = false;
   bool _stopping = false;
   bool _pickingMention = false;
+  bool _showScreenPreview = false;
   String _prevComposerText = '';
   final Set<String> _stoppingTasks = {};
   List<Map<String, Object?>> _images = const [];
@@ -616,6 +618,12 @@ class _ChatPageState extends State<ChatPage> {
           ],
         ),
         actions: [
+          RemoteScreenActionButton(
+            link: widget.link,
+            active: _showScreenPreview,
+            onToggleInline: () =>
+                setState(() => _showScreenPreview = !_showScreenPreview),
+          ),
           if (widget.bot != null)
             IconButton(
               tooltip: '机器人设置',
@@ -677,6 +685,19 @@ class _ChatPageState extends State<ChatPage> {
             link: widget.link,
             onRetry: () => widget.link.retryNow(force: true),
           ),
+          if (_showScreenPreview)
+            InlineScreenPreview(
+              link: widget.link,
+              onClose: () => setState(() => _showScreenPreview = false),
+              onExpand: () {
+                setState(() => _showScreenPreview = false);
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => RemoteScreenPage(link: widget.link),
+                  ),
+                );
+              },
+            ),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -2393,6 +2414,7 @@ class _ChangesSheet extends StatelessWidget {
                                   link: link,
                                   project: project!,
                                   path: path,
+                                  initialDiff: true,
                                 ),
                               ),
                             );

@@ -10961,5 +10961,7 @@
   "remoteHostSearchPlaceholder": "Filter hosts or enter user@host[:port]",
   "remoteNoMatchingHosts": "No matching hosts",
   "remoteDirectConnectSubtitle": "Connect directly via SSH",
-  "remoteClearSearch": "Clear"
+  "remoteClearSearch": "Clear",
+  "generalSettingsAutoKeepChanges": "Auto-Keep File Changes",
+  "generalSettingsAutoKeepChangesDescription": "Automatically keep files edited by the agent after each turn, hiding the pending Keep/Undo bar on both desktop and mobile."
 }

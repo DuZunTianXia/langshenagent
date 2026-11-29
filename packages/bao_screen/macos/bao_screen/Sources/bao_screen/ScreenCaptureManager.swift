@@ -191,7 +191,7 @@ final class ScreenCaptureManager {
         let cgDisplayID = DisplayCatalog.resolveCGDisplayID(displayId)
         let clampedMaxW = max(64, maxWidth)
         let clampedMaxH = max(64, maxHeight)
-        let clampedFps = max(1, min(60, fps))
+        let clampedFps = max(1, min(120, fps))
         let clampedBitrate = max(100, bitrateKbps)
         let target = DisplayCatalog.computeTargetDimensions(
             cgDisplayID: cgDisplayID,
@@ -285,7 +285,7 @@ final class ScreenCaptureManager {
         let newCGDisplayID = DisplayCatalog.resolveCGDisplayID(newDisplayId)
         let newMaxW = max(64, maxWidth ?? current.maxWidth)
         let newMaxH = max(64, maxHeight ?? current.maxHeight)
-        let newFps = max(1, min(60, fps ?? current.fps))
+        let newFps = max(1, min(120, fps ?? current.fps))
         let newBitrate = max(100, bitrateKbps ?? current.bitrateKbps)
         let newTarget = DisplayCatalog.computeTargetDimensions(
             cgDisplayID: newCGDisplayID,

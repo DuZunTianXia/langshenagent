@@ -15109,4 +15109,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteClearSearch => 'Clear';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Auto-Keep File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Automatically keep files edited by the agent after each turn, hiding the pending Keep/Undo bar on both desktop and mobile.';
 }

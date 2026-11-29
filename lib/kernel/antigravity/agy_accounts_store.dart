@@ -221,6 +221,7 @@ class AgyAccountStore {
 
   List<AgyAccountSlot> _slots = [];
   String? _activeId;
+  int _autoRefreshMinutes = 0;
   bool _loaded = false;
 
   void _ensureLoaded() {
@@ -233,6 +234,8 @@ class AgyAccountStore {
       if (decoded is! Map) return;
       final active = decoded['activeId'];
       _activeId = active is String && active.isNotEmpty ? active : null;
+      final refresh = (decoded['autoRefreshMinutes'] as num?)?.toInt() ?? 0;
+      _autoRefreshMinutes = refresh < 0 ? 0 : refresh;
       final raw = decoded['accounts'];
       if (raw is List) {
         _slots = [
@@ -247,6 +250,7 @@ class AgyAccountStore {
     } on Object {
       _slots = [];
       _activeId = null;
+      _autoRefreshMinutes = 0;
     }
   }
 
@@ -255,9 +259,24 @@ class AgyAccountStore {
     File(_indexPath).writeAsStringSync(
       const JsonEncoder.withIndent('  ').convert({
         'activeId': _activeId,
+        'autoRefreshMinutes': _autoRefreshMinutes,
         'accounts': [for (final slot in _slots) slot.toJson()],
       }),
     );
+  }
+
+  /// Auto-refresh interval in minutes (0 = disabled).
+  int get autoRefreshMinutes {
+    _ensureLoaded();
+    return _autoRefreshMinutes;
+  }
+
+  set autoRefreshMinutes(int minutes) {
+    _ensureLoaded();
+    final clamped = minutes < 0 ? 0 : minutes;
+    if (_autoRefreshMinutes == clamped) return;
+    _autoRefreshMinutes = clamped;
+    _save();
   }
 
   List<AgyAccountSlot> get accounts {

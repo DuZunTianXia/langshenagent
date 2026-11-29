@@ -552,7 +552,7 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
 
   CaptureConfig resolved = cfg;
   resolved.display_id = target->id;
-  resolved.fps = std::clamp<int32_t>(cfg.fps, 1, 60);
+  resolved.fps = std::clamp<int32_t>(cfg.fps, 1, 120);
   resolved.bitrate_kbps = std::clamp<int32_t>(cfg.bitrate_kbps, 150, 20000);
 
   active_config_ = resolved;
@@ -642,7 +642,7 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
                          std::chrono::seconds(1);
 
     while (capture_running_.load()) {
-      const int32_t fps = std::clamp<int32_t>(target_fps_.load(), 1, 60);
+      const int32_t fps = std::clamp<int32_t>(target_fps_.load(), 1, 120);
       const auto frame_interval = std::chrono::milliseconds(1000 / fps);
       const auto now = std::chrono::steady_clock::now();
       if (now - last_frame_tp < frame_interval) {
@@ -870,7 +870,7 @@ void BaoScreenPlugin::HandleMethodCall(
         }
       }
       if (HasKey(*args, "fps")) {
-        next.fps = std::clamp<int32_t>(GetIntArg(*args, "fps", next.fps), 1, 60);
+        next.fps = std::clamp<int32_t>(GetIntArg(*args, "fps", next.fps), 1, 120);
         target_fps_.store(next.fps);
       }
       if (HasKey(*args, "bitrateKbps")) {

@@ -113,6 +113,16 @@ abstract interface class AgyRuntime implements acp.AgyRuntime {
 
   /// Exports saved accounts (or only [ids]) as `cockpit-tools`-compatible JSON.
   String exportAccountsJson({Set<String>? ids});
+
+  /// Background auto-refresh interval for account quotas in minutes (0 = off).
+  int get autoRefreshMinutes;
+
+  /// Updates [autoRefreshMinutes] and starts/stops the background timer.
+  void setAutoRefreshMinutes(int minutes);
+
+  /// Fires whenever account list, active slot, or quotas change (including
+  /// background auto-refresh ticks).
+  Stream<void> get onAccountsChanged;
 }
 
 /// The local Antigravity `brain/` directory, where native swarm state lives;

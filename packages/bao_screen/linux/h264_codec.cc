@@ -539,7 +539,7 @@ bool LinuxH264Encoder::Initialize(int32_t width,
 
   width = std::max<int32_t>(2, width & ~1);
   height = std::max<int32_t>(2, height & ~1);
-  fps = std::clamp<int32_t>(fps, 1, 60);
+  fps = std::clamp<int32_t>(fps, 1, 120);
   bitrate_kbps = std::clamp<int32_t>(bitrate_kbps, 150, 20000);
 
   WelsISVCEncoder* enc = nullptr;

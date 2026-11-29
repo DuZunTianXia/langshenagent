@@ -8,6 +8,7 @@ import 'files_page.dart';
 import 'group_page.dart';
 import 'md/md_theme.dart';
 import 'link_status.dart';
+import 'remote_screen_page.dart';
 import 'widgets.dart';
 
 /// One computer's agents, bots and group chats.
@@ -41,6 +42,7 @@ class _SessionsPageState extends State<SessionsPage> {
             child: _SegmentTabs(),
           ),
           actions: [
+            RemoteScreenActionButton(link: link),
             IconButton(
               tooltip: '项目与文件',
               icon: const Icon(Icons.folder_outlined),

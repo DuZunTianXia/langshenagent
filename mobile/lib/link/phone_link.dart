@@ -1314,6 +1314,47 @@ class PhoneLink extends ChangeNotifier {
     {'group': groupId, 'image': seq},
   ).then(_map);
 
+  // --- Remote screen --------------------------------------------------------
+
+  /// Queries remote screen capability, OS permission state, and displays.
+  Future<Map<String, Object?>> screenStatus() =>
+      _call(LinkMethods.screenStatus, const {}).then(_map);
+
+  /// Opens a long-lived duplex binary channel for remote screen streaming and
+  /// input injection.
+  Future<LinkChannel> openScreenStream({
+    int? displayId,
+    String? mode,
+    Duration timeout = const Duration(seconds: 30),
+  }) {
+    final peer = _requirePeer();
+    return peer.openChannel(
+      LinkMethods.screenStream,
+      {
+        'displayId': ?displayId,
+        'mode': ?mode,
+      },
+      timeout,
+    );
+  }
+
+  /// Reads the desktop clipboard text during a remote screen session.
+  Future<String> readScreenClipboard() async {
+    final result = _map(await _call(LinkMethods.screenClipboardRead, const {}));
+    return result['text'] as String? ?? '';
+  }
+
+  /// Writes [text] to the desktop clipboard (and optionally pastes it).
+  Future<bool> writeScreenClipboard(String text, {bool paste = false}) async {
+    final result = _map(
+      await _call(LinkMethods.screenClipboardWrite, {
+        'text': text,
+        'paste': paste,
+      }),
+    );
+    return result['ok'] == true;
+  }
+
   // --- Bots ---------------------------------------------------------------------
 
   /// The bot changed, or a new one (no [botId]).

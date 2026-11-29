@@ -33,64 +33,83 @@ class FileViewer extends StatefulWidget {
     required this.link,
     required this.project,
     required this.path,
+    this.initialDiff = false,
   });
 
   final PhoneLink link;
   final ProjectInfo project;
   final String path;
 
+  /// Whether to open directly in the diff tab when the desktop provides the
+  /// file's pre-edit original content (e.g. from the "文件变更" sheet).
+  final bool initialDiff;
+
   @override
   State<FileViewer> createState() => _FileViewerState();
 }
 
-/// 预览 / 编辑 — the two-mode switch under the title.
-class _ModePicker extends StatelessWidget {
-  const _ModePicker({required this.editing, required this.onChanged});
+enum _ViewMode { diff, preview, edit }
 
-  final bool editing;
-  final ValueChanged<bool> onChanged;
+/// 差异 / 预览 / 编辑 — the mode switch under the title.
+class _ModePicker extends StatelessWidget {
+  const _ModePicker({
+    required this.mode,
+    required this.hasDiff,
+    required this.onChanged,
+  });
+
+  final _ViewMode mode;
+  final bool hasDiff;
+  final ValueChanged<_ViewMode> onChanged;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: 32,
-    decoration: BoxDecoration(
-      color: AppColors.bubbleFill,
-      borderRadius: BorderRadius.circular(8),
-    ),
-    child: Row(
-      children: [
-        for (final (label, value) in [('预览', false), ('编辑', true)])
-          Expanded(
-            child: GestureDetector(
-              onTap: () => onChanged(value),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                margin: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: editing == value
-                      ? AppColors.surfaceRaised
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: editing == value
-                        ? FontWeight.w600
-                        : FontWeight.w400,
-                    color: editing == value
-                        ? AppColors.textPrimary
-                        : AppColors.textMuted,
+  Widget build(BuildContext context) {
+    final segments = <(String, _ViewMode)>[
+      if (hasDiff) ('差异', _ViewMode.diff),
+      ('预览', _ViewMode.preview),
+      ('编辑', _ViewMode.edit),
+    ];
+    return Container(
+      height: 32,
+      decoration: BoxDecoration(
+        color: AppColors.bubbleFill,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          for (final (label, value) in segments)
+            Expanded(
+              child: GestureDetector(
+                onTap: () => onChanged(value),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  margin: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: mode == value
+                        ? AppColors.surfaceRaised
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: mode == value
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: mode == value
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 class _FileViewerState extends State<FileViewer> {
@@ -101,12 +120,8 @@ class _FileViewerState extends State<FileViewer> {
   bool _loading = true;
   late final Future<MonacoBuiltinTheme> _theme = _loadTheme();
 
-  /// `null` shows the file, `true` the diff against its original.
-  bool? _diff;
-
-  /// 预览 renders it (markdown as the chat shows it, code highlighted);
-  /// 编辑 the plain editor, its text changeable for the phone's own use.
-  bool _editing = false;
+  /// Current view mode: diff (when original is available), preview, or edit.
+  _ViewMode _mode = _ViewMode.preview;
   bool _opening = false;
   EditorSurfaceController? _controller;
   TextEditingController? _editText;
@@ -158,6 +173,12 @@ class _FileViewerState extends State<FileViewer> {
       setState(() {
         _file = file;
         _loading = false;
+        final hasOriginal = file['original'] is String;
+        if (widget.initialDiff && hasOriginal) {
+          _mode = _ViewMode.diff;
+        } else if (_mode == _ViewMode.diff && !hasOriginal) {
+          _mode = _ViewMode.preview;
+        }
       });
       _setup(file);
     } on Object catch (failure) {
@@ -379,23 +400,13 @@ class _FileViewerState extends State<FileViewer> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: _ModePicker(
-              editing: _editing,
-              onChanged: (editing) =>
-                  setState(() => _editing = editing),
+              mode: _mode,
+              hasDiff: file?['original'] is String,
+              onChanged: (mode) => setState(() => _mode = mode),
             ),
           ),
         ),
         actions: [
-          if (file?['original'] is String)
-            IconButton(
-              tooltip: _diff == true ? '查看文件' : '查看更改',
-              icon: Icon(
-                _diff == true
-                    ? Icons.article_outlined
-                    : Icons.difference_outlined,
-              ),
-              onPressed: () => setState(() => _diff = _diff != true),
-            ),
           IconButton(
             tooltip: '@此文件发起对话',
             icon: const Icon(Icons.alternate_email_rounded),
@@ -495,7 +506,7 @@ class _FileViewerState extends State<FileViewer> {
         ),
       );
     }
-    if (_diff == true && file['original'] is String) {
+    if (_mode == _ViewMode.diff && file['original'] is String) {
       return _DiffView(
         original: file['original']! as String,
         modified: text,
@@ -508,7 +519,7 @@ class _FileViewerState extends State<FileViewer> {
     }
     // 预览: markdown renders as the conversation renders it; anything
     // else is the highlighted, read-only editor.
-    if (!_editing &&
+    if (_mode == _ViewMode.preview &&
         (widget.path.endsWith('.md') || widget.path.endsWith('.markdown'))) {
       return SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
@@ -526,7 +537,7 @@ class _FileViewerState extends State<FileViewer> {
       height: 1.5,
       color: theme.colorScheme.onSurface,
     );
-    if (!_editing) {
+    if (_mode == _ViewMode.preview) {
       // No wrap: one source line stays one line, scrolled sideways,
       // with the syntax colors the tokenizer already painted.
       final lines = controller.document.text.split('\n');
@@ -722,8 +733,28 @@ class _DiffView extends StatefulWidget {
   State<_DiffView> createState() => _DiffViewState();
 }
 
+enum _DiffLineKind { hunk, context, added, removed }
+
+class _DiffRow {
+  const _DiffRow({
+    required this.kind,
+    required this.text,
+    this.oldLine,
+    this.newLine,
+  });
+
+  final _DiffLineKind kind;
+  final String text;
+  final int? oldLine;
+  final int? newLine;
+}
+
 class _DiffViewState extends State<_DiffView> {
-  List<Widget>? _rows;
+  static const int _contextLines = 3;
+
+  List<_DiffRow>? _rows;
+  int _addedCount = 0;
+  int _removedCount = 0;
   bool _failed = false;
 
   @override
@@ -734,85 +765,171 @@ class _DiffViewState extends State<_DiffView> {
 
   void _compute() {
     try {
-      final original = widget.original.split('\n');
-      final modified = widget.modified.split('\n');
-      // Monaco's own line diff; both sides nonempty as it requires.
-      final diff = DefaultLinesDiffComputer().computeDiff(
-        original.isEmpty ? const [''] : original,
-        modified.isEmpty ? const [''] : modified,
-        const LinesDiffComputerOptions(maxComputationTimeMs: 2000),
-      );
+      final rows = <_DiffRow>[];
+      var added = 0;
+      var removed = 0;
+
+      if (widget.original.isEmpty && widget.modified.isNotEmpty) {
+        final modified = widget.modified.split('\n');
+        for (var i = 0; i < modified.length; i++) {
+          rows.add(
+            _DiffRow(
+              kind: _DiffLineKind.added,
+              text: modified[i],
+              newLine: i + 1,
+            ),
+          );
+          added++;
+        }
+      } else if (widget.modified.isEmpty && widget.original.isNotEmpty) {
+        final original = widget.original.split('\n');
+        for (var i = 0; i < original.length; i++) {
+          rows.add(
+            _DiffRow(
+              kind: _DiffLineKind.removed,
+              text: original[i],
+              oldLine: i + 1,
+            ),
+          );
+          removed++;
+        }
+      } else {
+        final original = widget.original.split('\n');
+        final modified = widget.modified.split('\n');
+        final diff = DefaultLinesDiffComputer().computeDiff(
+          original.isEmpty ? const [''] : original,
+          modified.isEmpty ? const [''] : modified,
+          const LinesDiffComputerOptions(maxComputationTimeMs: 2000),
+        );
+        final computed = _buildHunks(diff.changes, original, modified);
+        rows.addAll(computed.$1);
+        added = computed.$2;
+        removed = computed.$3;
+      }
+
       if (!mounted) return;
       setState(() {
-        _rows = _rowsOf(diff.changes, original, modified);
+        _rows = rows;
+        _addedCount = added;
+        _removedCount = removed;
       });
     } on Object {
       if (mounted) setState(() => _failed = true);
     }
   }
 
-  List<Widget> _rowsOf(
+  (List<_DiffRow>, int, int) _buildHunks(
     List<DetailedLineRangeMapping> changes,
     List<String> original,
     List<String> modified,
   ) {
-    final theme = Theme.of(context);
-    final rows = <Widget>[];
-    var shown = 0;
-    void unchanged(List<String> lines, int from, int to) {
-      for (var i = from; i < to && i < lines.length; i++) {
-        if (i >= shown) {
-          rows.add(_line(theme, ' ', lines[i], null));
-          shown = i + 1;
-        }
-      }
-    }
+    if (changes.isEmpty) return (const [], 0, 0);
 
+    // Group nearby changes whose 3-line context windows overlap into one hunk.
+    final groups = <List<DetailedLineRangeMapping>>[];
     for (final change in changes) {
-      final oStart = change.original.startLineNumber - 1;
-      final oEnd = change.original.endLineNumberExclusive - 1;
-      final mStart = change.modified.startLineNumber - 1;
-      final mEnd = change.modified.endLineNumberExclusive - 1;
-      // Up to three unchanged lines before the change.
-      final before = oStart < mStart ? oStart : mStart;
-      unchanged(original, before - 3 < 0 ? 0 : before - 3, oStart);
-      for (var i = oStart; i < oEnd && i < original.length; i++) {
-        rows.add(_line(theme, '−', original[i], theme.colorScheme.error));
+      if (groups.isEmpty) {
+        groups.add([change]);
+        continue;
       }
-      for (var i = mStart; i < mEnd && i < modified.length; i++) {
-        rows.add(_line(theme, '+', modified[i], Colors.green.shade700));
+      final prev = groups.last.last;
+      final prevEndO = prev.original.endLineNumberExclusive - 1;
+      final curStartO = change.original.startLineNumber - 1;
+      if (curStartO - prevEndO <= _contextLines * 2) {
+        groups.last.add(change);
+      } else {
+        groups.add([change]);
       }
-      shown = oEnd > mEnd ? oEnd : mEnd;
     }
-    // The unchanged tail.
-    final tail = original.length > modified.length
-        ? original.length
-        : modified.length;
-    final lines = original.length > modified.length ? original : modified;
-    for (var i = shown; i < tail && i < lines.length; i++) {
-      rows.add(_line(theme, ' ', lines[i], null));
-    }
-    return rows;
-  }
 
-  Widget _line(ThemeData theme, String mark, String text, Color? color) {
-    final style = theme.textTheme.bodySmall?.copyWith(
-      fontFamily: 'monospace',
-      color: color ?? theme.colorScheme.onSurface,
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 14,
-            child: Text(mark, style: style?.copyWith(color: color)),
+    final rows = <_DiffRow>[];
+    var added = 0;
+    var removed = 0;
+
+    for (final group in groups) {
+      final first = group.first;
+      final last = group.last;
+      final hunkStartO =
+          (first.original.startLineNumber - 1 - _contextLines)
+              .clamp(0, original.length);
+      final hunkStartM =
+          (first.modified.startLineNumber - 1 - _contextLines)
+              .clamp(0, modified.length);
+      final hunkEndO =
+          (last.original.endLineNumberExclusive - 1 + _contextLines)
+              .clamp(0, original.length);
+      final hunkEndM =
+          (last.modified.endLineNumberExclusive - 1 + _contextLines)
+              .clamp(0, modified.length);
+
+      rows.add(
+        _DiffRow(
+          kind: _DiffLineKind.hunk,
+          text:
+              '@@ -${hunkStartO + 1},${hunkEndO - hunkStartO} '
+              '+${hunkStartM + 1},${hunkEndM - hunkStartM} @@',
+        ),
+      );
+
+      var oIdx = hunkStartO;
+      var mIdx = hunkStartM;
+
+      for (final change in group) {
+        final oStart = change.original.startLineNumber - 1;
+        final oEnd = change.original.endLineNumberExclusive - 1;
+        final mStart = change.modified.startLineNumber - 1;
+        final mEnd = change.modified.endLineNumberExclusive - 1;
+
+        while (oIdx < oStart && oIdx < original.length && mIdx < mStart) {
+          rows.add(
+            _DiffRow(
+              kind: _DiffLineKind.context,
+              text: original[oIdx],
+              oldLine: oIdx + 1,
+              newLine: mIdx + 1,
+            ),
+          );
+          oIdx++;
+          mIdx++;
+        }
+        for (var i = oStart; i < oEnd && i < original.length; i++) {
+          rows.add(
+            _DiffRow(
+              kind: _DiffLineKind.removed,
+              text: original[i],
+              oldLine: i + 1,
+            ),
+          );
+          removed++;
+        }
+        for (var i = mStart; i < mEnd && i < modified.length; i++) {
+          rows.add(
+            _DiffRow(
+              kind: _DiffLineKind.added,
+              text: modified[i],
+              newLine: i + 1,
+            ),
+          );
+          added++;
+        }
+        oIdx = oEnd;
+        mIdx = mEnd;
+      }
+
+      while (oIdx < hunkEndO && oIdx < original.length && mIdx < hunkEndM) {
+        rows.add(
+          _DiffRow(
+            kind: _DiffLineKind.context,
+            text: original[oIdx],
+            oldLine: oIdx + 1,
+            newLine: mIdx + 1,
           ),
-          Expanded(child: SelectableText(text, style: style)),
-        ],
-      ),
-    );
+        );
+        oIdx++;
+        mIdx++;
+      }
+    }
+    return (rows, added, removed);
   }
 
   @override
@@ -822,9 +939,174 @@ class _DiffViewState extends State<_DiffView> {
     if (rows == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    return ListView.builder(
-      itemCount: rows.length,
-      itemBuilder: (context, index) => rows[index],
+    if (rows.isEmpty) {
+      return Center(
+        child: Text(
+          '内容无变化',
+          style: TextStyle(color: AppColors.textMuted),
+        ),
+      );
+    }
+
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final addBg = dark ? const Color(0x2E22C55E) : const Color(0x2216A34A);
+    final remBg = dark ? const Color(0x2EEF4444) : const Color(0x20DC2626);
+    final hunkBg = dark ? const Color(0x243B82F6) : const Color(0x162563EB);
+    final addFg = dark ? const Color(0xFF4ADE80) : const Color(0xFF15803D);
+    final remFg = dark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final hunkFg = dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
+    final codeStyle = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: 12.5,
+      height: 1.5,
+      color: AppColors.textPrimary,
+    );
+    final gutterStyle = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: 11,
+      height: 1.5,
+      color: AppColors.textFaint,
+    );
+
+    return Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceRaised,
+            border: Border(
+              bottom: BorderSide(color: AppColors.partBorder, width: 0.5),
+            ),
+          ),
+          child: Row(
+            children: [
+              Text(
+                '共变更 ${_addedCount + _removedCount} 行',
+                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+              const Spacer(),
+              if (_addedCount > 0)
+                Text(
+                  '+$_addedCount',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                    color: addFg,
+                  ),
+                ),
+              if (_addedCount > 0 && _removedCount > 0)
+                const SizedBox(width: 8),
+              if (_removedCount > 0)
+                Text(
+                  '-$_removedCount',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: 'monospace',
+                    color: remFg,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, viewport) => SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: viewport.maxWidth < 900 ? 900 : viewport.maxWidth,
+                child: ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  itemCount: rows.length,
+                  itemBuilder: (context, index) {
+                    final row = rows[index];
+                    if (row.kind == _DiffLineKind.hunk) {
+                      return Container(
+                        color: hunkBg,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          row.text,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 11.5,
+                            color: hunkFg,
+                          ),
+                        ),
+                      );
+                    }
+                    final bg = switch (row.kind) {
+                      _DiffLineKind.added => addBg,
+                      _DiffLineKind.removed => remBg,
+                      _ => null,
+                    };
+                    final mark = switch (row.kind) {
+                      _DiffLineKind.added => '+',
+                      _DiffLineKind.removed => '−',
+                      _ => ' ',
+                    };
+                    final markColor = switch (row.kind) {
+                      _DiffLineKind.added => addFg,
+                      _DiffLineKind.removed => remFg,
+                      _ => AppColors.textFaint,
+                    };
+                    return Container(
+                      color: bg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 1,
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 34,
+                            child: Text(
+                              row.oldLine == null ? '' : '${row.oldLine}',
+                              textAlign: TextAlign.right,
+                              style: gutterStyle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 34,
+                            child: Text(
+                              row.newLine == null ? '' : '${row.newLine}',
+                              textAlign: TextAlign.right,
+                              style: gutterStyle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 14,
+                            child: Text(
+                              mark,
+                              style: codeStyle.copyWith(
+                                color: markColor,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: SelectableText(
+                              row.text,
+                              style: codeStyle,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -84,6 +84,15 @@ class _NoAgy implements AgyRuntime {
   String exportAccountsJson({Set<String>? ids}) => '[]';
 
   @override
+  int get autoRefreshMinutes => 0;
+
+  @override
+  void setAutoRefreshMinutes(int minutes) {}
+
+  @override
+  Stream<void> get onAccountsChanged => const Stream.empty();
+
+  @override
   Future<void> signOut() => Future.error(_unavailable);
 
   @override

@@ -53,6 +53,15 @@ class _ProvidersPageState extends State<ProvidersPage> {
 
   // --- Default models ---------------------------------------------------
 
+  /// Non-Antigravity upstreams shown in the channel list (Antigravity has
+  /// its own dedicated management page).
+  List<LinkProvider> get _visibleProviders => [
+    for (final provider in _providers)
+      if (provider.protocol != 'antigravity-cli' &&
+          provider.protocol != 'antigravity')
+        provider,
+  ];
+
   /// Every chat model of the upstreams on, as (ref, label) pairs for the
   /// pickers.
   List<(String, String)> get _modelOptions => [
@@ -206,11 +215,11 @@ class _ProvidersPageState extends State<ProvidersPage> {
                 BSection(
                   title: '渠道',
                   children: [
-                    for (var i = 0; i < _providers.length; i++) ...[
-                      _providerCell(_providers[i]),
-                      if (i < _providers.length - 1) const BDivider(),
+                    for (var i = 0; i < _visibleProviders.length; i++) ...[
+                      _providerCell(_visibleProviders[i]),
+                      if (i < _visibleProviders.length - 1) const BDivider(),
                     ],
-                    if (_providers.isNotEmpty) const BDivider(),
+                    if (_visibleProviders.isNotEmpty) const BDivider(),
                     BCell(
                       icon: Icons.add,
                       iconColor: AppColors.accent,
