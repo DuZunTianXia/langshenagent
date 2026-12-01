@@ -15,14 +15,14 @@ import 'codebuddy_quota.dart';
 /// Starts `codebuddy --acp` and adapts it to [ClaudeCodeTransport] so
 /// [ClaudeCodeKernel] can drive CodeBuddy identically to Antigravity (`agy`).
 Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
-  final executable = await findCodeBuddyExecutable();
+  final base = await ClaudeEnvironment.of();
+  final executable = await findCodeBuddyExecutable(environment: base);
   if (executable == null) {
     throw const ClaudeUnavailable(
       'CodeBuddy CLI not found',
       detail: 'Install @tencent-ai/codebuddy-code and ensure `codebuddy` is on PATH.',
     );
   }
-  final base = await ClaudeEnvironment.of();
   final environment = {...base, ...ClaudeEnvironment.stateDirectory(base)};
   final id = launch.resume ?? newUuid();
   final file = AgentPaths.from(environment).sessionFile(launch.cwd, id);
@@ -41,12 +41,15 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
 
   final workingDirectory =
       Directory(launch.cwd).existsSync() ? launch.cwd : null;
-  final accountEnv = CodeBuddyAccountsStore.instance.envForActiveAccount();
+  final processEnv = await codeBuddyProcessEnvironment(
+    executable: executable,
+    base: base,
+  );
   final process = await Process.start(
     executable,
     const ['--acp'],
     workingDirectory: workingDirectory,
-    environment: accountEnv.isEmpty ? null : accountEnv,
+    environment: processEnv,
     runInShell: Platform.isWindows,
   );
   return CodeBuddyTransport._(launch, AcpProcessTransport(process), store);

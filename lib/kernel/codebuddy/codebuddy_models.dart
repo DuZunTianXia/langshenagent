@@ -6,3 +6,13 @@ import 'codebuddy_models_stub.dart'
 /// Queries `codebuddy --acp` for its available models (and CLI version).
 Future<({String? version, List<CodeBuddyModelEntry> models})>
 probeCodeBuddyCli() => platform.probeCodeBuddyCli();
+
+/// Reports whether the app-managed CodeBuddy CLI is installed (or if a global
+/// fallback is present) along with its detected version.
+Future<({bool managed, String? path, String? version})> codeBuddyCliStatus() =>
+    platform.codeBuddyCliStatus();
+
+/// Installs or updates `@tencent-ai/codebuddy-code` into the app-managed
+/// isolated directory (`<dataDir>/codebuddy/cli`).
+Future<({bool ok, String message})> installCodeBuddyCli() =>
+    platform.installCodeBuddyCli();

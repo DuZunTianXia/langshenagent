@@ -55,6 +55,8 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
   bool _refreshingAll = false;
   bool _checkingInAll = false;
   bool _probingModels = false;
+  bool _installingCli = false;
+  bool _cliManaged = false;
   String? _cliVersion;
   String? _toastMessage;
   final Set<String> _selectedIds = {};
@@ -85,6 +87,18 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
   void initState() {
     super.initState();
     widget.providers.addListener(_onProvidersChanged);
+    if (widget.store == null) {
+      unawaited(_refreshCliStatus());
+    }
+  }
+
+  Future<void> _refreshCliStatus() async {
+    final status = await codeBuddyCliStatus();
+    if (!mounted) return;
+    setState(() {
+      _cliManaged = status.managed;
+      _cliVersion = status.version ?? _cliVersion;
+    });
   }
 
   @override
@@ -134,6 +148,22 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
       _toast('刷新模型失败：$error');
     } finally {
       if (mounted) setState(() => _probingModels = false);
+    }
+  }
+
+  Future<void> _installCli() async {
+    if (_installingCli) return;
+    setState(() => _installingCli = true);
+    try {
+      final res = await installCodeBuddyCli();
+      if (!mounted) return;
+      _toast(res.message);
+      if (res.ok) {
+        await _refreshCliStatus();
+        await _probeModels();
+      }
+    } finally {
+      if (mounted) setState(() => _installingCli = false);
     }
   }
 
@@ -698,9 +728,22 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                 icon: Codicons.refresh,
                 secondary: true,
                 spinning: _probingModels,
-                onPressed: _probingModels
+                onPressed: _probingModels || _installingCli
                     ? null
                     : () => unawaited(_probeModels()),
+              ),
+              IdeButton(
+                label: _installingCli
+                    ? '安装中…'
+                    : _cliManaged
+                    ? '更新 CLI'
+                    : '安装 CLI',
+                icon: Codicons.cloudDownload,
+                secondary: true,
+                spinning: _installingCli,
+                onPressed: _installingCli
+                    ? null
+                    : () => unawaited(_installCli()),
               ),
               if (provider != null && models.isNotEmpty) ...[
                 IdeButton(
@@ -803,9 +846,11 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
       children: [
         SettingsRow(
           label: 'CLI 状态',
-          description: _cliVersion != null
-              ? 'CodeBuddy CLI $_cliVersion（完全隔离于系统 ~/.codebuddy）'
-              : '每个账号运行在独立的 <dataDir>/codebuddy/accounts/<id>/ 目录中，不与系统共用',
+          description: _cliManaged
+              ? '托管 CodeBuddy CLI${_cliVersion != null ? ' $_cliVersion' : ''}（位于 <dataDir>/codebuddy/cli，完全隔离于系统）'
+              : _cliVersion != null
+              ? '当前使用全局 CodeBuddy CLI $_cliVersion（点击「安装 CLI」可切换为应用内托管）'
+              : '未安装托管 CLI；点击「安装 CLI」安装到 <dataDir>/codebuddy/cli，账号隔离在 <dataDir>/codebuddy/accounts/',
           trailing: IdeButton(
             label: '检测 CLI',
             secondary: true,
