@@ -30,6 +30,7 @@ enum SettingsSection {
   appearance,
   models,
   antigravity,
+  codebuddy,
   builtinCore,
   usage,
   network,
@@ -54,6 +55,7 @@ enum SettingsCategory {
     SettingsSection.appearance,
     SettingsSection.models,
     SettingsSection.antigravity,
+    SettingsSection.codebuddy,
     SettingsSection.builtinCore,
     SettingsSection.usage,
     SettingsSection.network,
@@ -249,6 +251,7 @@ class SettingsDialogState extends State<SettingsDialog> {
     SettingsSection.models =>
       ChannelSetup.channelBuild ? Codicons.person : Codicons.sparkle,
     SettingsSection.antigravity => Codicons.rocket,
+    SettingsSection.codebuddy => Codicons.code,
     SettingsSection.builtinCore => Codicons.chip,
     SettingsSection.usage => SvgIcons.usage,
     SettingsSection.network => Codicons.radioTower,
@@ -284,6 +287,7 @@ class SettingsDialogState extends State<SettingsDialog> {
             ? l10n.channelAccountTitle
             : l10n.settingsSectionModels,
       SettingsSection.antigravity => 'Antigravity',
+      SettingsSection.codebuddy => 'CodeBuddy',
       SettingsSection.builtinCore => l10n.settingsSectionBuiltinCore,
       SettingsSection.usage => l10n.settingsSectionUsage,
       SettingsSection.network => l10n.settingsSectionNetwork,
@@ -309,6 +313,8 @@ class SettingsDialogState extends State<SettingsDialog> {
         SettingsSection.appearance => context.l10n.settingsAppearanceKeywords,
         SettingsSection.antigravity =>
           'antigravity agy acp google account proxy 多账号 切换 代理 导入',
+        SettingsSection.codebuddy =>
+          'codebuddy workbuddy oauth qr json 扫码 登录 账号 导入 切换',
         SettingsSection.builtinCore => context.l10n.settingsBuiltinCoreKeywords,
         SettingsSection.usage => context.l10n.ustatKeywords,
         SettingsSection.network => context.l10n.settingsNetworkKeywords,
@@ -777,6 +783,13 @@ class SettingsDialogState extends State<SettingsDialog> {
                   for (final section in sections)
                     _NavItem(
                       icon: icon(section),
+                      iconBuilder: section == SettingsSection.codebuddy
+                          ? (size, _) => Image.asset(
+                              'assets/provider_logos/codebuddy.png',
+                              width: size,
+                              height: size,
+                            )
+                          : null,
                       label: label(context, section),
                       selected: section == _section,
                       onTap: () {
@@ -797,12 +810,14 @@ class SettingsDialogState extends State<SettingsDialog> {
 class _NavItem extends StatefulWidget {
   const _NavItem({
     required this.icon,
+    this.iconBuilder,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
   final IconData icon;
+  final Widget Function(double size, Color color)? iconBuilder;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -837,13 +852,19 @@ class _NavItemState extends State<_NavItem> {
             ),
             child: Row(
               children: [
-                AppIcon(
-                  widget.icon,
-                  size: 15,
-                  color: selected
-                      ? SettingsColors.textPrimary
-                      : SettingsColors.iconTertiary,
-                ),
+                widget.iconBuilder?.call(
+                      15,
+                      selected
+                          ? SettingsColors.textPrimary
+                          : SettingsColors.iconTertiary,
+                    ) ??
+                    AppIcon(
+                      widget.icon,
+                      size: 15,
+                      color: selected
+                          ? SettingsColors.textPrimary
+                          : SettingsColors.iconTertiary,
+                    ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

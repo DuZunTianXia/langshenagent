@@ -62,14 +62,22 @@ Future<String> askClaudeHaiku(
       : providers.builtinAvailable;
   var custom = providers.resolve(model);
   if (custom != null &&
-      custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy) {
+      (custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy ||
+          custom.$1.protocolOf(custom.$2) == ProviderProtocol.codebuddy)) {
     custom = null;
   }
   if (custom == null && !builtinAvailable) {
     for (final provider in providers.enabled) {
-      if (provider.protocol == ProviderProtocol.agy) continue;
+      if (provider.protocol == ProviderProtocol.agy ||
+          provider.protocol == ProviderProtocol.codebuddy) {
+        continue;
+      }
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) continue;
+        final proto = provider.protocolOf(info);
+        if (proto == ProviderProtocol.agy ||
+            proto == ProviderProtocol.codebuddy) {
+          continue;
+        }
         custom = (provider, info);
         break;
       }
@@ -262,6 +270,11 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
       prompt,
       model: info.id,
       cancel: cancel,
+    );
+  }
+  if (provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+    throw const ClaudeHaikuException(
+      'CodeBuddy ACP models do not support direct speed testing.',
     );
   }
   final Map<String, String> env;

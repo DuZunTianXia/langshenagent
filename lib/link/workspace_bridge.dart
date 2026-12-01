@@ -7,7 +7,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show Listenable, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../bots/bot.dart';
@@ -18,6 +18,8 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_files.dart' show fileReferenceText;
 import '../chat/composer/composer_images.dart' show compactImage;
+import '../chat/composer/composer_polish.dart'
+    show ComposerPolishText, polishComposerText;
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
@@ -29,6 +31,12 @@ import '../usage/usage_ledger.dart';
 import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/codebuddy/codebuddy_accounts.dart';
+import '../kernel/codebuddy/codebuddy_auto_checkin.dart';
+import '../kernel/codebuddy/codebuddy_checkin.dart';
+import '../kernel/codebuddy/codebuddy_models.dart';
+import '../kernel/codebuddy/codebuddy_oauth.dart';
+import '../kernel/codebuddy/codebuddy_quota.dart';
 import '../kernel/kernel_types.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -206,6 +214,27 @@ class WorkspaceBridge {
     if (event.data case {'session': final String id, 'seq': final int seq}) {
       _follows[id]?.ack(seq);
     }
+  }
+
+  List<Map<String, Object?>> _asidesFor(AgentThread thread) {
+    final l10n = workspace.l10n();
+    final map = workspace.asidesAt(thread);
+    if (map.isEmpty) return const [];
+    return [
+      for (final entry in map.entries)
+        for (final aside in entry.value)
+          {
+            'at': entry.key,
+            'id': idOf(aside),
+            'title': aside.localizedTitle(l10n),
+            'status': switch (aside.shownStatus) {
+              ThreadStatus.needsInput => 'needsInput',
+              ThreadStatus.running => 'running',
+              ThreadStatus.unread || ThreadStatus.idle => 'idle',
+            },
+            if (aside.status == ThreadStatus.unread) 'unread': true,
+          },
+    ];
   }
 
   void dispose() {
@@ -629,6 +658,8 @@ class WorkspaceBridge {
           pathOf: (full) => _phonePath(thread.project, full),
           sessionOf: _phoneSession,
           quota: quota,
+          asidesOf: () => _asidesFor(thread),
+          changes: workspace,
           acks: acks,
           maxInFlight: maxInFlight,
         );
@@ -701,6 +732,58 @@ class WorkspaceBridge {
       case LinkMethods.stop:
         _thread(params['session']).session.stop();
         return null;
+      case LinkMethods.aside:
+        final thread = _thread(params['session']);
+        final text = (params['text'] as String? ?? '').trim();
+        if (text.isEmpty) {
+          throw const LinkRemoteException('bad', 'Nothing to ask beside');
+        }
+        final aside = await workspace.askBeside(
+          thread,
+          ComposerMessage(text: text),
+        );
+        if (aside == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Cannot ask beside right now',
+          );
+        }
+        return {'session': idOf(aside)};
+      case LinkMethods.fork:
+        final thread = _thread(params['session']);
+        final forked = await workspace.fork(thread);
+        if (forked == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Cannot fork this conversation',
+          );
+        }
+        return {'session': idOf(forked)};
+      case LinkMethods.polish:
+        final text = params['text'] as String? ?? '';
+        if (text.trim().isEmpty) {
+          throw const LinkRemoteException('bad', 'Nothing to polish');
+        }
+        final sessionId = params['session'] as String?;
+        final thread = sessionId == null ? null : _thread(sessionId);
+        final session = thread?.session;
+        String? reply;
+        if (session != null) {
+          for (var i = session.itemCount - 1; i >= 0; i--) {
+            final item = session.itemAt(i);
+            if (item is AssistantTextItem && item.text.trim().isNotEmpty) {
+              reply = item.text;
+              break;
+            }
+          }
+        }
+        final polished = await polishComposerText(
+          ComposerPolishText(text, const []),
+          reply: reply,
+          model: session?.selected(KernelChoiceKind.model),
+          location: thread?.project.path,
+        );
+        return {'text': polished};
       case LinkMethods.queue:
         final session = _thread(params['session']).session;
         final id = params['id'];
@@ -960,6 +1043,8 @@ class WorkspaceBridge {
         return _usage((params['days'] as num?)?.toInt() ?? 7);
       case LinkMethods.agy:
         return await _agy(params);
+      case LinkMethods.codebuddy:
+        return await _codebuddy(params);
       case LinkMethods.draft:
         return {
           'session': idOf(workspace.startAgent(_project(params['project']))),
@@ -2422,6 +2507,310 @@ class WorkspaceBridge {
     }
   }
 
+  final Map<String, CodeBuddyOAuthSession> _codeBuddyOAuthSessions = {};
+
+  Future<Map<String, Object?>> _codebuddy(
+    Map<String, Object?> params,
+  ) async {
+    final store = CodeBuddyAccountsStore.instance;
+    final providers = ModelProviders.current;
+    final action = params['action'] as String? ?? 'state';
+
+    ModelProvider? cbProvider() {
+      for (final p in providers.providers) {
+        if (p.protocol == ProviderProtocol.codebuddy) return p;
+      }
+      return null;
+    }
+
+    Future<ModelProvider> ensureProvider() async {
+      final existing = cbProvider();
+      if (existing != null) return existing;
+      final created = ModelProvider(
+        id: providers.newId('CodeBuddy'),
+        name: 'CodeBuddy',
+        protocol: ProviderProtocol.codebuddy,
+        enabled: true,
+      );
+      await providers.save(created);
+      return providers.provider(created.id) ?? created;
+    }
+
+    Map<String, Object?> serializeState() {
+      final p = cbProvider();
+      return {
+        'enabled': p?.enabled ?? false,
+        'models': [
+          for (final m in p?.sortedModels ?? const <ProviderModel>[])
+            {
+              'id': m.id,
+              'label': m.displayName,
+              'enabled': m.enabled,
+            },
+        ],
+        'activeId': store.activeAccount?.id,
+        'globalProxy': store.globalProxy ?? '',
+        'autoCheckinEnabled': store.autoCheckinEnabled,
+        'autoCheckinHour': store.autoCheckinHour,
+        'autoCheckinMinute': store.autoCheckinMinute,
+        if (store.lastAutoCheckinDate != null)
+          'lastAutoCheckinDate': store.lastAutoCheckinDate,
+        'autoRotateOnQuotaExhausted': store.autoRotateOnQuotaExhausted,
+        'accounts': [
+          for (final a in store.accounts)
+            {
+              'id': a.id,
+              'displayName': a.displayName,
+              'email': ?a.email,
+              'uid': ?a.uid,
+              'enterpriseName': ?a.enterpriseName,
+              'variant': a.variant.id,
+              'note': ?a.note,
+              'tags': a.tags,
+              'proxy': ?a.proxy,
+              'lastSwitchedAt': ?a.lastSwitchedAt,
+              'checkedInToday': a.checkedInToday,
+              'lastCheckinMessage': ?a.lastCheckinMessage,
+              if (a.quota case final q?)
+                'quota': {
+                  'total': q.total,
+                  'remaining': q.remaining,
+                  'used': q.used,
+                  'percentRemaining': q.percentRemaining,
+                  'updatedAt': ?q.updatedAt?.millisecondsSinceEpoch,
+                  'error': ?q.error,
+                  'packages': [
+                    for (final pkg in q.packages)
+                      {
+                        'name': pkg.displayName,
+                        'total': pkg.total,
+                        'remaining': pkg.remaining,
+                        'used': pkg.used,
+                        'percentRemaining': pkg.percentRemaining,
+                        'expireAt': ?pkg.expireAt?.millisecondsSinceEpoch,
+                      },
+                  ],
+                },
+            },
+        ],
+      };
+    }
+
+    switch (action) {
+      case 'state':
+        return serializeState();
+      case 'setEnabled':
+        final p = await ensureProvider();
+        await providers.save(p.copyWith(enabled: params['enabled'] == true));
+        return {'ok': true, 'state': serializeState()};
+      case 'refreshModels':
+        final res = await probeCodeBuddyCli();
+        if (res.models.isNotEmpty) {
+          store.setModels(res.models);
+          final p = await ensureProvider();
+          final byId = {for (final m in p.models) m.id: m};
+          final merged = <ProviderModel>[
+            for (final m in res.models)
+              (byId[m.id] ??
+                      ProviderModel(
+                        id: m.id,
+                        label: m.name,
+                        enabled: true,
+                        images: true,
+                      ))
+                  .copyWith(label: () => m.name),
+          ];
+          await providers.save(p.copyWith(models: merged));
+        }
+        return {
+          'ok': true,
+          'version': ?res.version,
+          'state': serializeState(),
+        };
+      case 'toggleModel':
+        final modelId = params['modelId'] as String?;
+        final enabled = params['enabled'] == true;
+        final p = cbProvider();
+        if (p != null && modelId != null) {
+          final target = p.model(modelId);
+          if (target != null) {
+            await providers.save(
+              p.withModel(target.copyWith(enabled: enabled)),
+            );
+          }
+        }
+        return {'ok': true, 'state': serializeState()};
+      case 'setAllModels':
+        final enabled = params['enabled'] == true;
+        final p = cbProvider();
+        if (p != null) {
+          await providers.save(
+            p.copyWith(
+              models: [
+                for (final m in p.models) m.copyWith(enabled: enabled),
+              ],
+            ),
+          );
+        }
+        return {'ok': true, 'state': serializeState()};
+      case 'switch':
+        final id = params['id'] as String?;
+        if (id == null) throw LinkRemoteException('bad', 'Missing id');
+        store.setActive(id);
+        return {'ok': true, 'state': serializeState()};
+      case 'refreshQuota':
+        final id = params['id'] as String?;
+        final targets = id == null
+            ? store.accounts
+            : [
+                for (final a in store.accounts)
+                  if (a.id == id) a,
+              ];
+        for (final acc in targets) {
+          final res = await fetchCodeBuddyQuota(
+            acc,
+            proxy: store.effectiveProxyFor(acc),
+          );
+          if (res.account.accessToken != acc.accessToken) {
+            store.upsertAccount(res.account);
+          }
+          store.updateQuota(acc.id, res.quota);
+        }
+        return {'ok': true, 'state': serializeState()};
+      case 'importJson':
+        final text = params['json'] as String? ?? '';
+        final result = store.importJson(text);
+        return {
+          'ok': true,
+          'imported': result.imported,
+          'overwritten': result.overwritten,
+          'skipped': result.skipped,
+          'state': serializeState(),
+        };
+      case 'export':
+        return {'ok': true, 'json': store.exportJson()};
+      case 'oauthStart':
+        final now = DateTime.now();
+        _codeBuddyOAuthSessions.removeWhere(
+          (_, s) => now.isAfter(s.expiresAt),
+        );
+        final variant = CodeBuddyVariant.parse(params['variant']);
+        final session = await startCodeBuddyOAuth(variant);
+        final loginId = 'cb_${DateTime.now().microsecondsSinceEpoch}';
+        _codeBuddyOAuthSessions[loginId] = session;
+        return {
+          'loginId': loginId,
+          'verificationUri': session.verificationUri,
+          'variant': variant.id,
+        };
+      case 'oauthPoll':
+        final loginId = params['loginId'] as String?;
+        final session = loginId == null
+            ? null
+            : _codeBuddyOAuthSessions[loginId];
+        if (session == null) {
+          return {'done': true, 'error': '登录会话不存在'};
+        }
+        final res = await pollCodeBuddyOAuth(session);
+        switch (res) {
+          case CodeBuddyOAuthPending():
+            return {'done': false};
+          case CodeBuddyOAuthSuccess(:final account):
+            _codeBuddyOAuthSessions.remove(loginId);
+            store.upsertAccount(account, activate: true);
+            return {'done': true, 'state': serializeState()};
+          case CodeBuddyOAuthFailure(:final message):
+            _codeBuddyOAuthSessions.remove(loginId);
+            return {'done': true, 'error': message};
+        }
+      case 'updateMeta':
+        final id = params['id'] as String?;
+        if (id == null) throw LinkRemoteException('bad', 'Missing id');
+        final tags = [
+          for (final t in (params['tags'] as List?) ?? const [])
+            if (t is String && t.trim().isNotEmpty) t.trim(),
+        ];
+        store.updateMeta(
+          id,
+          note: params['note'] as String?,
+          tags: tags,
+        );
+        return {'ok': true, 'state': serializeState()};
+      case 'updateProxy':
+        final id = params['id'] as String?;
+        if (id == null) throw LinkRemoteException('bad', 'Missing id');
+        store.updateProxy(id, params['proxy'] as String?);
+        return {'ok': true, 'state': serializeState()};
+      case 'setGlobalProxy':
+        store.setGlobalProxy(params['proxy'] as String?);
+        return {'ok': true, 'state': serializeState()};
+      case 'remove':
+        final id = params['id'] as String?;
+        if (id == null) throw LinkRemoteException('bad', 'Missing id');
+        store.remove(id);
+        return {'ok': true, 'state': serializeState()};
+      case 'checkin':
+        final id = params['id'] as String?;
+        final targets = id == null
+            ? [
+                for (final a in store.accounts)
+                  if (a.variant == CodeBuddyVariant.cn) a,
+              ]
+            : [
+                for (final a in store.accounts)
+                  if (a.id == id) a,
+              ];
+        var checkedIn = 0;
+        var already = 0;
+        String? lastMsg;
+        for (final acc in targets) {
+          final res = await checkinCodeBuddyAccount(
+            acc,
+            proxy: store.effectiveProxyFor(acc),
+          );
+          store.upsertAccount(res.account);
+          lastMsg = res.message;
+          if (res.outcome == CodeBuddyCheckinOutcome.checkedIn) {
+            checkedIn++;
+            final qRes = await fetchCodeBuddyQuota(
+              res.account,
+              proxy: store.effectiveProxyFor(res.account),
+            );
+            if (qRes.account.accessToken != res.account.accessToken) {
+              store.upsertAccount(qRes.account);
+            }
+            store.updateQuota(res.account.id, qRes.quota);
+          } else if (res.outcome == CodeBuddyCheckinOutcome.already) {
+            already++;
+          }
+        }
+        return {
+          'ok': true,
+          'checkedIn': checkedIn,
+          'already': already,
+          'message': ?lastMsg,
+          'state': serializeState(),
+        };
+      case 'setAutoCheckin':
+        final enabled = params['enabled'] as bool?;
+        final hour = (params['hour'] as num?)?.toInt();
+        final minute = (params['minute'] as num?)?.toInt();
+        store.setAutoCheckin(enabled: enabled, hour: hour, minute: minute);
+        if (store.autoCheckinEnabled) {
+          CodeBuddyAutoCheckinService.instance.ensureStarted(store);
+          unawaited(
+            CodeBuddyAutoCheckinService.instance.checkAndRunIfDue(store),
+          );
+        }
+        return {'ok': true, 'state': serializeState()};
+      case 'setAutoRotate':
+        store.setAutoRotateOnQuotaExhausted(params['enabled'] == true);
+        return {'ok': true, 'state': serializeState()};
+      default:
+        throw LinkRemoteException('bad', 'Unknown codebuddy action: $action');
+    }
+  }
+
   Future<Map<String, Object?>> _usage(int days) async {
     final span = days.clamp(1, 365);
     final now = DateTime.now();
@@ -2579,6 +2968,8 @@ class _Follow {
     required this.sessionOf,
     this.window,
     this.quota,
+    this.asidesOf,
+    this.changes,
     this.acks = false,
     this.maxInFlight = 2,
   });
@@ -2589,6 +2980,8 @@ class _Follow {
   final Duration throttle;
   final bool acks;
   final int maxInFlight;
+  final List<Map<String, Object?>> Function()? asidesOf;
+  final Listenable? changes;
 
   /// The same following, of [session] (its conversation read anew).
   _Follow over(ChatSession session) => _Follow(
@@ -2600,6 +2993,8 @@ class _Follow {
     sessionOf: sessionOf,
     window: window,
     quota: quota,
+    asidesOf: asidesOf,
+    changes: changes,
     acks: acks,
     maxInFlight: maxInFlight,
   );
@@ -2710,6 +3105,7 @@ class _Follow {
       // Not known, or old: nothing on the desktop may be asking now.
       unawaited(quota.refresh(session, force: false).catchError((_) {}));
     }
+    changes?.addListener(_changed);
   }
 
   /// Follows [session]: all of it at first, or the last of it with a
@@ -3104,6 +3500,15 @@ class _Follow {
               {'id': id, 'item': _encode(item)},
           ]
         : null;
+    final asides = asidesOf?.call();
+    final commands = [
+      for (final command in session.commands)
+        {
+          'name': command.name,
+          'description': command.description,
+          if (command.argumentHint.isNotEmpty) 'hint': command.argumentHint,
+        },
+    ];
     final rest = <Object?>[
       earlier,
       goal,
@@ -3115,6 +3520,8 @@ class _Follow {
       [for (final task in tasks) task.toJson()],
       quota,
       queued,
+      asides,
+      commands,
     ];
     if (!full &&
         start == count &&
@@ -3148,6 +3555,8 @@ class _Follow {
       context: context,
       quota: quota,
       queued: queued,
+      asides: asides,
+      commands: commands,
     );
   }
 
@@ -3307,6 +3716,7 @@ class _Follow {
       _listening = false;
       session.removeListener(_changed);
       quota?.changes.removeListener(_changed);
+      changes?.removeListener(_changed);
     }
     if (_attached) {
       _attached = false;

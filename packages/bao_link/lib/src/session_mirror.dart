@@ -27,6 +27,8 @@ abstract final class LinkSessionWire {
     'context',
     'quota',
     'queued',
+    'asides',
+    'commands',
   ];
 }
 

@@ -7475,6 +7475,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsSearch => 'Search models';
 
   @override
+  String get channelsSearch => 'Search channels';
+
+  @override
   String get modelsNone =>
       'No models yet: fetch them from the upstream, or add them by hand.';
 

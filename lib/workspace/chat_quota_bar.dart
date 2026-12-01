@@ -12,6 +12,8 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/codebuddy/codebuddy_accounts.dart';
+import '../kernel/codebuddy/codebuddy_quota.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_service.dart';
@@ -38,6 +40,7 @@ class ChatQuotaBar extends StatefulWidget {
     this.providers,
     this.codex,
     this.agy,
+    this.codebuddy,
   });
 
   final ChatSession session;
@@ -45,6 +48,7 @@ class ChatQuotaBar extends StatefulWidget {
   final ModelProviders? providers;
   final CodexService? codex;
   final AgyRuntime? agy;
+  final CodeBuddyAccountsStore? codebuddy;
 
   @override
   State<ChatQuotaBar> createState() => _ChatQuotaBarState();
@@ -55,12 +59,14 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   late ModelProviders _providers;
   late CodexService _codex;
   late AgyRuntime _agy;
+  late CodeBuddyAccountsStore _codebuddy;
   StreamSubscription<void>? _agySub;
 
   /// The provider of the model picked, when its accounts are shown.
   String? _providerId;
   String? _modelId;
   bool _wasAgy = false;
+  bool _wasCodeBuddy = false;
   Timer? _poll;
   Timer? _reset;
   bool _hidden = false;
@@ -76,9 +82,11 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _providers = widget.providers ?? ModelProviders.current;
     _codex = widget.codex ?? codexService;
     _agy = widget.agy ?? AgyRuntime.local;
+    _codebuddy = widget.codebuddy ?? CodeBuddyAccountsStore.instance;
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);
+    _codebuddy.addListener(_quotaChanged);
     _agySub = _agy.onAccountsChanged.listen((_) {
       if (!mounted) return;
       _quotaChanged();
@@ -86,6 +94,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _providerId = _provider?.id;
     _modelId = _model;
     _wasAgy = _isAgy;
+    _wasCodeBuddy = _isCodeBuddy;
     _watch();
   }
 
@@ -93,6 +102,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     session.removeListener(_sessionChanged);
     _providers.removeListener(_providersChanged);
     _codex.removeListener(_quotaChanged);
+    _codebuddy.removeListener(_quotaChanged);
     unawaited(_agySub?.cancel());
     _agySub = null;
   }
@@ -103,7 +113,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     if (oldWidget.session != widget.session ||
         oldWidget.providers != widget.providers ||
         oldWidget.codex != widget.codex ||
-        oldWidget.agy != widget.agy) {
+        oldWidget.agy != widget.agy ||
+        oldWidget.codebuddy != widget.codebuddy) {
       _unlisten(oldWidget.session);
       _listen();
     }
@@ -129,16 +140,16 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     };
   }
 
-  /// Whether the model picked speaks Antigravity ACP ([ProviderProtocol.agy]).
-  bool get _isAgy {
+  bool get _isAgy => _protocolOfSelected == ProviderProtocol.agy;
+
+  bool get _isCodeBuddy => _protocolOfSelected == ProviderProtocol.codebuddy;
+
+  ProviderProtocol? get _protocolOfSelected {
     final ref = parseModelRef(widget.session.selected(KernelChoiceKind.model));
     final provider = _providers.provider(ref?.provider);
-    if (provider == null) return false;
+    if (provider == null) return null;
     final model = ref == null ? null : provider.model(ref.model);
-    return (model != null
-            ? provider.protocolOf(model)
-            : provider.protocol) ==
-        ProviderProtocol.agy;
+    return model != null ? provider.protocolOf(model) : provider.protocol;
   }
 
   AgyAccountSlot? get _activeAgyAccount {
@@ -161,14 +172,21 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     final id = _provider?.id;
     final model = _model;
     final isAgy = _isAgy;
-    if (id == _providerId && model == _modelId && isAgy == _wasAgy) return;
+    final isCodeBuddy = _isCodeBuddy;
+    if (id == _providerId &&
+        model == _modelId &&
+        isAgy == _wasAgy &&
+        isCodeBuddy == _wasCodeBuddy) {
+      return;
+    }
     _modelId = model;
-    if (id == _providerId && isAgy == _wasAgy) {
+    if (id == _providerId && isAgy == _wasAgy && isCodeBuddy == _wasCodeBuddy) {
       setState(() {});
       return;
     }
     _providerId = id;
     _wasAgy = isAgy;
+    _wasCodeBuddy = isCodeBuddy;
     setState(() {});
     _watch();
   }
@@ -177,6 +195,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _providersChanged() {
     _providerId = _provider?.id;
     _wasAgy = _isAgy;
+    _wasCodeBuddy = _isCodeBuddy;
     setState(() {});
     _watch();
   }
@@ -204,7 +223,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _watch({bool ask = true}) {
     final provider = _provider;
     final isAgy = _isAgy;
-    if ((provider == null && !isAgy) || _hidden) {
+    final isCodeBuddy = _isCodeBuddy;
+    if ((provider == null && !isAgy && !isCodeBuddy) || _hidden) {
       _poll?.cancel();
       _poll = null;
       _reset?.cancel();
@@ -214,10 +234,12 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     if (ask) {
       if (provider != null) _refresh(provider);
       if (isAgy) _refreshAgy();
+      if (isCodeBuddy) _refreshCodeBuddy();
     }
     _poll ??= Timer.periodic(CodexService.usageMaxAge, (_) {
       if (_provider case final provider?) _refresh(provider);
       if (_isAgy) _refreshAgy();
+      if (_isCodeBuddy) _refreshCodeBuddy();
     });
     _reset?.cancel();
     _reset = null;
@@ -284,11 +306,37 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     );
   }
 
+  void _refreshCodeBuddy({bool force = false}) {
+    final current = _codebuddy.activeAccount;
+    if (current == null) return;
+    final updatedAt = current.quota?.updatedAt;
+    if (!force &&
+        current.quota != null &&
+        updatedAt != null &&
+        DateTime.now().difference(updatedAt) < CodexService.usageMaxAge) {
+      return;
+    }
+    unawaited(
+      fetchCodeBuddyQuota(
+        current,
+        proxy: _codebuddy.effectiveProxyFor(current),
+      ).then((res) {
+        if (res.account.accessToken != current.accessToken) {
+          _codebuddy.upsertAccount(res.account);
+        }
+        _codebuddy.updateQuota(current.id, res.quota);
+      }).catchError((Object error) {
+        debugPrint('Quota of CodeBuddy not asked: $error');
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = _provider;
     final isAgy = provider == null && _isAgy;
-    if (provider == null && !isAgy) return widget.branch;
+    final isCodeBuddy = provider == null && _isCodeBuddy;
+    if (provider == null && !isAgy && !isCodeBuddy) return widget.branch;
     return LayoutBuilder(
       builder: (context, constraints) => Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -311,6 +359,11 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
                       session: widget.session.sessionId,
                       model: _model,
                       onRefresh: () => _refresh(provider, force: true),
+                    )
+                  : isCodeBuddy
+                  ? _CodeBuddyQuotaPill(
+                      store: _codebuddy,
+                      onRefresh: () => _refreshCodeBuddy(force: true),
                     )
                   : _AgyQuotaPill(
                       agy: _agy,
@@ -1142,6 +1195,371 @@ class _AgyQuotaPanel extends StatelessWidget {
                                       ),
                                       style: faint,
                                     ),
+                                ],
+                              ),
+                            );
+                            if (isCurrent) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: card,
+                              );
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: HoverBuilder(
+                                cursor: SystemMouseCursors.click,
+                                builder: (context, hovered) => GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => onSwitch(account),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: hovered
+                                          ? themeColors['toolbar.hoverBackground']
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: card,
+                                  ),
+                                ),
+                              ),
+                            );
+                          }(),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CodeBuddyQuotaPill extends StatefulWidget {
+  const _CodeBuddyQuotaPill({
+    required this.store,
+    required this.onRefresh,
+  });
+
+  final CodeBuddyAccountsStore store;
+  final VoidCallback onRefresh;
+
+  @override
+  State<_CodeBuddyQuotaPill> createState() => _CodeBuddyQuotaPillState();
+}
+
+class _CodeBuddyQuotaPillState extends State<_CodeBuddyQuotaPill> {
+  final _tapRegion = Object();
+  final _focus = FocusNode(skipTraversal: true);
+  bool _open = false;
+
+  void _setOpen(bool open) {
+    if (_open == open) return;
+    setState(() => _open = open);
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final account = widget.store.activeAccount;
+    final quota = account?.quota;
+    final packages = quota?.packages ?? const <CodeBuddyCreditPackage>[];
+    final warn = quota != null && quota.percentRemaining <= 20;
+
+    final String label;
+    if (account == null) {
+      label = l10n.quotaBarNone;
+    } else if (quota == null) {
+      label = '${account.displayName} · ${l10n.modelsAccountQuotaUnknown}';
+    } else if (packages.isNotEmpty) {
+      label = [
+        for (final pkg in packages.take(2))
+          '${pkg.displayName} ${pkg.percentRemaining}%',
+      ].join(' · ');
+    } else {
+      label = '积分 ${quota.percentRemaining}%';
+    }
+
+    final color = warn ? AppColors.caution : AppColors.textFaint;
+    final colors = themeColors;
+    Widget pill = HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => Container(
+        height: 22,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          color: _open
+              ? colors['toolbar.activeBackground']
+              : hovered
+              ? colors['toolbar.hoverBackground']
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              warn ? Codicons.warning : Codicons.dashboard,
+              size: 13,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    pill = FocusableActionDetector(
+      focusNode: _focus,
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+      },
+      actions: {
+        DismissIntent: CallbackAction<DismissIntent>(
+          onInvoke: (_) {
+            _setOpen(false);
+            return null;
+          },
+        ),
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _focus.requestFocus();
+          _setOpen(!_open);
+        },
+        child: Semantics(
+          button: true,
+          label: 'CodeBuddy: $label',
+          excludeSemantics: true,
+          child: pill,
+        ),
+      ),
+    );
+    return FloatingLayer(
+      visible: _open,
+      tapRegionGroupId: _tapRegion,
+      onTapOutside: () => _setOpen(false),
+      builder: (context) => _CodeBuddyQuotaPanel(
+        store: widget.store,
+        onRefresh: () {
+          for (final acc in widget.store.accounts) {
+            unawaited(
+              fetchCodeBuddyQuota(
+                acc,
+                proxy: widget.store.effectiveProxyFor(acc),
+              ).then((res) {
+                if (res.account.accessToken != acc.accessToken) {
+                  widget.store.upsertAccount(res.account);
+                }
+                widget.store.updateQuota(acc.id, res.quota);
+              }).catchError((Object error) {
+                debugPrint('Quota of CodeBuddy not asked: $error');
+              }),
+            );
+          }
+          if (widget.store.accounts.isEmpty) widget.onRefresh();
+        },
+        onSwitch: (acc) {
+          widget.store.setActive(acc.id);
+          _setOpen(false);
+          final updatedAt = acc.quota?.updatedAt;
+          if (acc.quota == null ||
+              updatedAt == null ||
+              DateTime.now().difference(updatedAt) >=
+                  CodexService.usageMaxAge) {
+            unawaited(
+              fetchCodeBuddyQuota(
+                acc,
+                proxy: widget.store.effectiveProxyFor(acc),
+              ).then((res) {
+                if (res.account.accessToken != acc.accessToken) {
+                  widget.store.upsertAccount(res.account);
+                }
+                widget.store.updateQuota(acc.id, res.quota);
+              }).catchError((Object error) {
+                debugPrint('Quota of CodeBuddy not asked: $error');
+              }),
+            );
+          }
+        },
+      ),
+      child: TapRegion(groupId: _tapRegion, child: pill),
+    );
+  }
+}
+
+class _CodeBuddyQuotaPanel extends StatelessWidget {
+  const _CodeBuddyQuotaPanel({
+    required this.store,
+    required this.onRefresh,
+    required this.onSwitch,
+  });
+
+  final CodeBuddyAccountsStore store;
+  final VoidCallback onRefresh;
+  final void Function(CodeBuddyAccount account) onSwitch;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final accounts = store.accounts;
+        final activeId = store.activeAccount?.id;
+        final now = DateTime.now();
+        final faint = TextStyle(color: AppColors.textFaint, fontSize: 11);
+        return Container(
+          width: 320,
+          constraints: const BoxConstraints(maxHeight: 420),
+          decoration: BoxDecoration(
+            color: IdeMenuColors.background,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: IdeMenuColors.border),
+            boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
+                child: Row(
+                  children: [
+                    Text(
+                      'CodeBuddy',
+                      style: TextStyle(
+                        color: AppColors.text,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Tooltip(
+                      message: l10n.quotaBarRefresh,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: onRefresh,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Codicons.refresh,
+                            size: 13,
+                            color: AppColors.textFaint,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (accounts.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                            l10n.modelsAccountQuotaUnknown,
+                            style: faint,
+                            textAlign: TextAlign.center,
+                          ),
+                        )
+                      else
+                        for (final account in accounts)
+                          () {
+                            final isCurrent = account.id == activeId;
+                            final quota = account.quota;
+                            final card = Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: isCurrent
+                                      ? AppColors.accent.withValues(alpha: 0.45)
+                                      : Colors.transparent,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          account.displayName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: AppColors.text,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                      if (isCurrent) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          l10n.quotaBarThisChat,
+                                          style: TextStyle(
+                                            color: AppColors.accent,
+                                            fontSize: 11,
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        account.variant == CodeBuddyVariant.ai
+                                            ? 'AI'
+                                            : 'CN',
+                                        style: faint,
+                                      ),
+                                    ],
+                                  ),
+                                  if (quota == null)
+                                    Text(
+                                      l10n.modelsAccountQuotaUnknown,
+                                      style: faint,
+                                    )
+                                  else ...[
+                                    for (final pkg in quota.packages)
+                                      _QuotaBarLine(
+                                        name: pkg.displayName,
+                                        labelWidth: 112,
+                                        leftPercent:
+                                            pkg.percentRemaining.toDouble(),
+                                        resetsAt: pkg.expireAt,
+                                      ),
+                                    if (quota.updatedAt case final at?)
+                                      Text(
+                                        l10n.modelsQuotaLastUpdated(
+                                          resetTime(
+                                            at.toLocal(),
+                                            l10n,
+                                            now: now,
+                                          ),
+                                        ),
+                                        style: faint,
+                                      ),
+                                  ],
                                 ],
                               ),
                             );

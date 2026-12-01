@@ -521,6 +521,22 @@ class CompactionNote {
   final int? window;
 }
 
+/// Shown when a conversation switches between two kernels (e.g. Claude Code
+/// and Antigravity), handing off context seamlessly.
+class KernelSwitchItem extends ChatItem {
+  const KernelSwitchItem({
+    required this.fromKernel,
+    required this.toKernel,
+    this.fromName,
+    this.toName,
+  });
+
+  final String fromKernel;
+  final String toKernel;
+  final String? fromName;
+  final String? toName;
+}
+
 enum CommandStatus { running, succeeded, failed }
 
 class TerminalItem extends ChatItem {

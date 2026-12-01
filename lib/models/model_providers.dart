@@ -120,7 +120,8 @@ class ModelProviders extends ChangeNotifier {
   List<String> get proxyModelRefs => [
     for (final provider in enabled)
       if (provider.protocol != ProviderProtocol.antigravity &&
-          provider.protocol != ProviderProtocol.agy)
+          provider.protocol != ProviderProtocol.agy &&
+          provider.protocol != ProviderProtocol.codebuddy)
         for (final model in provider.enabledModels)
           if (provider.connected || provider.endpointOf(model) != null)
             modelRef(provider.id, model.id),

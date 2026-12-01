@@ -66,6 +66,14 @@ class SessionFeed extends ChangeNotifier {
   /// next first: `{"id", "item"}` — [item] the chat item as JSON.
   List<Map<String, Object?>> queued = const [];
 
+  /// Inline `/btw` aside conversations anchored to items in this session:
+  /// `{"at", "id", "title", "status", "unread"}`.
+  List<Map<String, Object?>> asides = const [];
+
+  /// Slash commands available on this session's kernel:
+  /// `{"name", "description", "hint"?}`.
+  List<Map<String, Object?>> commands = const [];
+
   /// Whether there are items before the first.
   bool get hasMore => earlier;
 
@@ -111,6 +119,14 @@ class SessionFeed extends ChangeNotifier {
     queued = [
       for (final queued in (update['queued'] as List?) ?? const [])
         if (queued is Map<String, Object?>) queued,
+    ];
+    asides = [
+      for (final aside in (update['asides'] as List?) ?? const [])
+        if (aside is Map<String, Object?>) aside,
+    ];
+    commands = [
+      for (final command in (update['commands'] as List?) ?? const [])
+        if (command is Map<String, Object?>) command,
     ];
     notifyListeners();
   }
@@ -959,6 +975,27 @@ class PhoneLink extends ChangeNotifier {
   Future<void> quota(String sessionId) =>
       _call(LinkMethods.quota, {'session': sessionId});
 
+  Future<String?> aside(String sessionId, String text) async {
+    final reply = await _call(LinkMethods.aside, {
+      'session': sessionId,
+      'text': text,
+    });
+    return _map(reply)['session'] as String?;
+  }
+
+  Future<String?> fork(String sessionId) async {
+    final reply = await _call(LinkMethods.fork, {'session': sessionId});
+    return _map(reply)['session'] as String?;
+  }
+
+  Future<String> polish(String text, {String? sessionId}) async {
+    final reply = await _call(LinkMethods.polish, {
+      'text': text,
+      'session': ?sessionId,
+    });
+    return _map(reply)['text'] as String? ?? text;
+  }
+
   Future<void> rename(String sessionId, String title) =>
       _call(LinkMethods.rename, {'session': sessionId, 'title': title});
 
@@ -1135,6 +1172,11 @@ class PhoneLink extends ChangeNotifier {
   /// `setEnabled`, `testProxy`, `checkProxy`).
   Future<Map<String, Object?>> agy(Map<String, Object?> params) =>
       _call(LinkMethods.agy, params).then(_map);
+
+  /// CodeBuddy (ACP) multi-account management RPC (`state`, `switch`,
+  /// `refreshQuota`, `importJson`, `oauthStart`, `oauthPoll`, etc.).
+  Future<Map<String, Object?>> codebuddy(Map<String, Object?> params) =>
+      _call(LinkMethods.codebuddy, params).then(_map);
 
   /// A picture a project shows as its icon.
   Future<Map<String, Object?>> icon(String id) async =>

@@ -75,18 +75,23 @@ class ChatPage extends StatefulWidget {
 }
 
 class _ChatPageState extends State<ChatPage> {
-  final _text = TextEditingController();
+  final _text = _RichComposerController();
   final _scroll = BottomAnchoredScrollController();
   SessionFeed? _feed;
   String? _sessionId;
   String? _error;
   bool _opening = false;
   bool _stopping = false;
+  bool _polishing = false;
   bool _pickingMention = false;
   bool _showScreenPreview = false;
   String _prevComposerText = '';
   final Set<String> _stoppingTasks = {};
   List<Map<String, Object?>> _images = const [];
+  List<({String name, String path})> _files = const [];
+  List<({String name, String description, String hint})> _extraCommands =
+      const [];
+  bool _loadedExtensions = false;
 
   String? get _botId => widget.bot?.id;
 
@@ -263,13 +268,155 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _loadSlashCommands() async {
+    if (_loadedExtensions) return;
+    _loadedExtensions = true;
+    try {
+      final list = await widget.link.extensions();
+      if (!mounted) return;
+      final extra = [
+        for (final ext in list)
+          if (ext.enabled == true &&
+              (ext.kind == 'command' || ext.kind == 'skill') &&
+              ext.name.isNotEmpty)
+            (name: ext.name, description: ext.description, hint: ''),
+      ];
+      if (extra.isNotEmpty) {
+        setState(() {
+          _extraCommands = extra;
+        });
+      }
+    } on Object {
+      // Ignore if offline or unsupported.
+    }
+  }
+
+  List<({String name, String description, String hint})> _slashSuggestions() {
+    final raw = _text.text;
+    if (!raw.startsWith('/')) return const [];
+    final space = raw.indexOf(RegExp(r'\s'));
+    if (space >= 0) return const [];
+    final needle = raw.substring(1).toLowerCase();
+    final all = <({String name, String description, String hint})>[
+      if (_sessionId != null) ...[
+        const (name: 'btw', description: '旁白提问（不打断当前对话）', hint: '<问题>'),
+        const (name: 'fork', description: '分叉出一个新的对话副本', hint: ''),
+      ],
+      for (final cmd in _feed?.commands ?? const <Map<String, Object?>>[])
+        if ((cmd['name'] as String? ?? '').isNotEmpty &&
+            cmd['name'] != 'btw' &&
+            cmd['name'] != 'fork')
+          (
+            name: cmd['name'] as String,
+            description: cmd['description'] as String? ?? '',
+            hint: cmd['hint'] as String? ?? '',
+          ),
+    ];
+    final seen = {for (final c in all) c.name};
+    for (final ext in _extraCommands) {
+      if (seen.add(ext.name)) all.add(ext);
+    }
+    return [
+      for (final cmd in all)
+        if (needle.isEmpty ||
+            cmd.name.toLowerCase().contains(needle) ||
+            cmd.description.toLowerCase().contains(needle))
+          cmd,
+    ];
+  }
+
+  Future<void> _polish() async {
+    final text = _text.text;
+    if (text.trim().isEmpty || _polishing) return;
+    PhonePlatform.haptic('selection');
+    setState(() => _polishing = true);
+    try {
+      final polished = await widget.link.polish(text, sessionId: _sessionId);
+      if (!mounted) return;
+      _text.text = polished;
+      _text.selection = TextSelection.collapsed(offset: polished.length);
+      _prevComposerText = polished;
+    } on Object catch (failure) {
+      if (mounted) {
+        showBToast(context, '润色失败：$failure', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _polishing = false);
+    }
+  }
+
   Future<void> _send() async {
-    final text = _text.text.trim();
-    if (text.isEmpty && _images.isEmpty) return;
+    final rawText = _text.text.trim();
+    if (rawText.isEmpty && _images.isEmpty && _files.isEmpty) return;
+    final expanded = _text.expandMentions(rawText);
+    final files = _files;
+    final fileMentions = [for (final f in files) '@${f.path}'].join(' ');
+    final text = [
+      if (expanded.isNotEmpty) expanded,
+      if (fileMentions.isNotEmpty) fileMentions,
+    ].join('\n');
+    if ((rawText == '/btw' || rawText.startsWith('/btw ')) &&
+        _sessionId != null &&
+        _images.isEmpty &&
+        files.isEmpty) {
+      final question = text.length > 4 ? text.substring(4).trim() : '';
+      if (question.isEmpty) {
+        showBToast(context, '请在 /btw 后输入旁白问题');
+        return;
+      }
+      _text.clear();
+      _text.mentionPaths.clear();
+      _prevComposerText = '';
+      setState(() {});
+      try {
+        await widget.link.aside(_sessionId!, question);
+        if (mounted) showBToast(context, '已发起旁白对话');
+      } on Object catch (failure) {
+        if (mounted) {
+          _text.text = rawText;
+          _text.selection = TextSelection.collapsed(offset: rawText.length);
+          _prevComposerText = rawText;
+          setState(() {});
+          showBToast(context, '发起旁白失败：$failure', isError: true);
+        }
+      }
+      return;
+    }
+    if ((rawText == '/fork' || rawText.startsWith('/fork ')) &&
+        _sessionId != null &&
+        _images.isEmpty &&
+        files.isEmpty) {
+      _text.clear();
+      _text.mentionPaths.clear();
+      _prevComposerText = '';
+      setState(() {});
+      try {
+        final forked = await widget.link.fork(_sessionId!);
+        if (!mounted) return;
+        if (forked != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => ChatPage(link: widget.link, sessionId: forked),
+            ),
+          );
+        }
+      } on Object catch (failure) {
+        if (mounted) {
+          _text.text = rawText;
+          _text.selection = TextSelection.collapsed(offset: rawText.length);
+          _prevComposerText = rawText;
+          setState(() {});
+          showBToast(context, '分叉对话失败：$failure', isError: true);
+        }
+      }
+      return;
+    }
     final sendNow =
         (_feed?.live ?? false) && AppScope.of(context).sendNowWhileLive;
     final images = _images;
+    final savedMentions = Map<String, String>.of(_text.mentionPaths);
     _text.clear();
+    _text.mentionPaths.clear();
     _prevComposerText = '';
     final draftKey = _draftKey;
     if (draftKey != null) {
@@ -277,6 +424,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     setState(() {
       _images = const [];
+      _files = const [];
       _stopping = false;
     });
     try {
@@ -296,13 +444,17 @@ class _ChatPageState extends State<ChatPage> {
       if (mounted) {
         // Restore unsent draft so user input is never lost on network errors.
         setState(() {
-          if (_text.text.isEmpty && text.isNotEmpty) {
-            _text.text = text;
-            _text.selection = TextSelection.collapsed(offset: text.length);
-            _prevComposerText = text;
+          _text.mentionPaths.addAll(savedMentions);
+          if (_text.text.isEmpty && rawText.isNotEmpty) {
+            _text.text = rawText;
+            _text.selection = TextSelection.collapsed(offset: rawText.length);
+            _prevComposerText = rawText;
           }
           if (_images.isEmpty && images.isNotEmpty) {
             _images = images;
+          }
+          if (_files.isEmpty && files.isNotEmpty) {
+            _files = files;
           }
         });
         showBToast(context, '发送失败：$failure', isError: true);
@@ -319,6 +471,9 @@ class _ChatPageState extends State<ChatPage> {
       AppScope.of(context).setDraft(draftKey, current);
     }
     setState(() {});
+    if (current.startsWith('/')) {
+      unawaited(_loadSlashCommands());
+    }
     final project = _project;
     if (project == null || _pickingMention) return;
     final sel = _text.selection;
@@ -459,7 +614,7 @@ class _ChatPageState extends State<ChatPage> {
     _pickingMention = false;
     if (picked == null || picked.isEmpty || !mounted) return;
     final text = _text.text;
-    final mention = '@$picked ';
+    final mention = '${_text.registerMention(picked)} ';
     final String next;
     final int nextCursor;
     if (triggerAtOffset != null &&
@@ -506,15 +661,10 @@ class _ChatPageState extends State<ChatPage> {
           data: bytes,
         );
         final path = reply['path'] as String?;
-        if (path != null) {
-          final text = _text.text;
-          final mention = '@$path ';
-          _text.value = TextEditingValue(
-            text: text.isEmpty ? mention : '$text $mention',
-            selection: TextSelection.collapsed(
-              offset: (text.isEmpty ? mention : '$text $mention').length,
-            ),
-          );
+        if (path != null && mounted) {
+          setState(() {
+            _files = [..._files, (name: file.name, path: path)];
+          });
         }
         done++;
       } on Object catch (failure) {
@@ -790,11 +940,27 @@ class _ChatPageState extends State<ChatPage> {
                     controller: _text,
                     live: feed.live,
                     stopping: _stopping,
+                    polishing: _polishing,
                     images: _images,
+                    files: _files,
+                    slashSuggestions: _slashSuggestions(),
+                    onSelectSlash: (name) {
+                      final next = '/$name ';
+                      _text.text = next;
+                      _text.selection = TextSelection.collapsed(
+                        offset: next.length,
+                      );
+                      _prevComposerText = next;
+                      setState(() {});
+                    },
                     onChanged: _onComposerChanged,
                     onAttach: _attach,
+                    onPolish: _polish,
                     onRemoveImage: (index) => setState(
                       () => _images = [..._images]..removeAt(index),
+                    ),
+                    onRemoveFile: (index) => setState(
+                      () => _files = [..._files]..removeAt(index),
                     ),
                     onSend: _send,
                     onStop: _stop,
@@ -807,11 +973,29 @@ class _ChatPageState extends State<ChatPage> {
             _Composer(
               controller: _text,
               live: false,
+              polishing: _polishing,
               images: _images,
-              onChanged: () => setState(() {}),
+              files: _files,
+              slashSuggestions: _slashSuggestions(),
+              onSelectSlash: (name) {
+                final next = '/$name ';
+                _text.text = next;
+                _text.selection = TextSelection.collapsed(offset: next.length);
+                _prevComposerText = next;
+                setState(() {});
+              },
+              onChanged: () {
+                if (_text.text.startsWith('/')) {
+                  unawaited(_loadSlashCommands());
+                }
+                setState(() {});
+              },
               onAttach: _attach,
+              onPolish: _polish,
               onRemoveImage: (index) =>
                   setState(() => _images = [..._images]..removeAt(index)),
+              onRemoveFile: (index) =>
+                  setState(() => _files = [..._files]..removeAt(index)),
               onSend: _send,
               onStop: _stop,
             ),
@@ -1104,6 +1288,23 @@ class _ChatPageState extends State<ChatPage> {
                             ),
                       ),
                     ),
+                    for (final aside in feed.asides)
+                      if (aside['at'] != null &&
+                          aside['at'] ==
+                              (feed.items[index] as Map?)?['id'])
+                        _AsideCard(
+                          aside: aside,
+                          onTap: () {
+                            final id = aside['id'] as String?;
+                            if (id == null) return;
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) =>
+                                    ChatPage(link: widget.link, sessionId: id),
+                              ),
+                            );
+                          },
+                        ),
                     if (folds.turnEndingAt(index) case final prompt?)
                       if (items[prompt]
                           case UserMessageItem(
@@ -1402,6 +1603,161 @@ class _Subtitle extends StatelessWidget {
   }
 }
 
+class _AsideCard extends StatelessWidget {
+  const _AsideCard({required this.aside, required this.onTap});
+
+  final Map<String, Object?> aside;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = (aside['title'] as String? ?? '').trim();
+    final status = aside['status'] as String? ?? 'idle';
+    final unread = aside['unread'] == true;
+    final running = status == 'running';
+    final needsInput = status == 'needsInput';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 4),
+      child: Material(
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: needsInput
+                    ? AppColors.caution.withValues(alpha: 0.6)
+                    : running
+                    ? AppColors.accent.withValues(alpha: 0.5)
+                    : AppColors.partBorder,
+                width: 0.85,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Codicons.commentDiscussion,
+                  size: 14,
+                  color: running
+                      ? AppColors.accent
+                      : needsInput
+                      ? AppColors.caution
+                      : AppColors.textMuted,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title.isEmpty ? '旁白对话' : title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: unread ? FontWeight.w600 : FontWeight.w500,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                ),
+                if (running) ...[
+                  const SizedBox(width: 8),
+                  const BPulseDot(),
+                ] else if (needsInput) ...[
+                  const SizedBox(width: 8),
+                  BPulseDot(color: AppColors.caution),
+                ] else if (unread) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: AppColors.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 16,
+                  color: AppColors.textFaint,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RichComposerController extends TextEditingController {
+  final Map<String, String> mentionPaths = {};
+
+  static final _tokenPattern = RegExp(r'(?:^\/[^\s]+)|(?:@[^\s]+)');
+
+  String registerMention(String fullPath) {
+    final normalized = fullPath.replaceAll('\\', '/');
+    final parts = normalized.split('/');
+    var label = parts.last;
+    if (mentionPaths.containsKey('@$label') &&
+        mentionPaths['@$label'] != fullPath &&
+        parts.length >= 2) {
+      label = '${parts[parts.length - 2]}/${parts.last}';
+    }
+    mentionPaths['@$label'] = fullPath;
+    return '@$label';
+  }
+
+  String expandMentions(String input) {
+    if (mentionPaths.isEmpty) return input;
+    return input.replaceAllMapped(RegExp(r'@[^\s]+'), (match) {
+      final token = match.group(0)!;
+      final full = mentionPaths[token];
+      return full == null ? token : '@$full';
+    });
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final text = value.text;
+    if (text.isEmpty) {
+      return TextSpan(style: style, text: text);
+    }
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in _tokenPattern.allMatches(text)) {
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, match.start)));
+      }
+      final token = match.group(0)!;
+      final isCommand = token.startsWith('/');
+      final color = isCommand ? AppColors.accent : const Color(0xFF0284C7);
+      spans.add(
+        TextSpan(
+          text: token,
+          style: TextStyle(
+            color: color,
+            fontWeight: isCommand ? FontWeight.w600 : FontWeight.w500,
+            backgroundColor: color.withValues(alpha: 0.12),
+          ),
+        ),
+      );
+      cursor = match.end;
+    }
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+    return TextSpan(style: style, children: spans);
+  }
+}
+
 /// The composer's circular buttons: plus, stop, send — a tinted circle,
 /// not the framework's filled IconButton.
 class _Composer extends StatelessWidget {
@@ -1409,10 +1765,16 @@ class _Composer extends StatelessWidget {
     required this.controller,
     required this.live,
     this.stopping = false,
+    this.polishing = false,
     required this.images,
+    this.files = const [],
+    this.slashSuggestions = const [],
+    this.onSelectSlash,
     required this.onChanged,
     required this.onAttach,
+    this.onPolish,
     required this.onRemoveImage,
+    this.onRemoveFile,
     required this.onSend,
     required this.onStop,
   });
@@ -1420,16 +1782,25 @@ class _Composer extends StatelessWidget {
   final TextEditingController controller;
   final bool live;
   final bool stopping;
+  final bool polishing;
   final List<Map<String, Object?>> images;
+  final List<({String name, String path})> files;
+  final List<({String name, String description, String hint})> slashSuggestions;
+  final void Function(String name)? onSelectSlash;
   final VoidCallback onChanged;
   final VoidCallback onAttach;
+  final VoidCallback? onPolish;
   final void Function(int index) onRemoveImage;
+  final void Function(int index)? onRemoveFile;
   final VoidCallback onSend;
   final VoidCallback onStop;
 
   @override
   Widget build(BuildContext context) {
-    final canSend = controller.text.trim().isNotEmpty || images.isNotEmpty;
+    final canSend =
+        controller.text.trim().isNotEmpty ||
+        images.isNotEmpty ||
+        files.isNotEmpty;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: AppColors.background,
@@ -1500,12 +1871,140 @@ class _Composer extends StatelessWidget {
                   ],
                 ),
               ),
+            if (files.isNotEmpty)
+              Padding(
+                padding: EdgeInsets.only(top: images.isNotEmpty ? 6 : 0, bottom: 6),
+                child: SizedBox(
+                  height: 32,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: files.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, i) {
+                      final file = files[i];
+                      const fileColor = Color(0xFF0284C7);
+                      return Container(
+                        padding: const EdgeInsets.fromLTRB(9, 0, 6, 0),
+                        decoration: BoxDecoration(
+                          color: fileColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: fileColor.withValues(alpha: 0.35),
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Codicons.file,
+                              size: 13,
+                              color: fileColor,
+                            ),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
+                              child: Text(
+                                file.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: fileColor,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => onRemoveFile?.call(i),
+                              child: const Icon(
+                                Codicons.close,
+                                size: 13,
+                                color: fileColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            if (slashSuggestions.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                constraints: const BoxConstraints(maxHeight: 190),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.partBorder),
+                ),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: slashSuggestions.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, color: AppColors.partBorder),
+                  itemBuilder: (context, i) {
+                    final cmd = slashSuggestions[i];
+                    return InkWell(
+                      onTap: () => onSelectSlash?.call(cmd.name),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              '/${cmd.name}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.accent,
+                              ),
+                            ),
+                            if (cmd.hint.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                cmd.hint,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppColors.textFaint,
+                                ),
+                              ),
+                            ],
+                            if (cmd.description.isNotEmpty) ...[
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  cmd.description,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppColors.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             BComposer(
               controller: controller,
               live: live,
               stopping: stopping,
               canSend: canSend,
+              polishing: polishing,
               onAttach: onAttach,
+              onPolish: onPolish,
               onChanged: onChanged,
               onSend: onSend,
               onStop: onStop,
@@ -3454,7 +3953,12 @@ class _QuotaSheetState extends State<_QuotaSheet> {
     if (_switchingId != null) return;
     setState(() => _switchingId = id);
     try {
-      await widget.link.agy({'action': 'switch', 'id': id});
+      final isCodeBuddy = widget.feed.quota?['codebuddy'] == true;
+      if (isCodeBuddy) {
+        await widget.link.codebuddy({'action': 'switch', 'id': id});
+      } else {
+        await widget.link.agy({'action': 'switch', 'id': id});
+      }
       unawaited(widget.link.quota(widget.feed.session).catchError((_) {}));
       if (!mounted) return;
       showBToast(context, '已切换至 $name');
@@ -3479,7 +3983,8 @@ class _QuotaSheetState extends State<_QuotaSheet> {
           builder: (context, _) {
             final quota = widget.feed.quota;
             final provider = quota?['provider'] as String? ?? '额度';
-            final isAgy = quota?['agy'] == true;
+            final isAgy =
+                quota?['agy'] == true || quota?['codebuddy'] == true;
             final accounts = [
               for (final item in (quota?['accounts'] as List?) ?? const [])
                 if (item is Map) item.cast<String, Object?>(),

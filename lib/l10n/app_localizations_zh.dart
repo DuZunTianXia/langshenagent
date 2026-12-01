@@ -7047,6 +7047,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelsSearch => '搜索模型';
 
   @override
+  String get channelsSearch => '搜索渠道';
+
+  @override
   String get modelsNone => '还没有模型：从上游获取，或手动添加。';
 
   @override

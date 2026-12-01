@@ -18,12 +18,14 @@ import '../chat_session.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
 import 'composer_picker.dart';
+import 'pickers_row.dart';
 
-/// The pill that picks [session]'s model, each model's settings (its
-/// effort, its context) beside it: the composer's, and the one a plan is
-/// started with. With no model to run on, one that sets a model up
-/// ([showModelWelcome]); nothing where the kernel picks no model.
-class SessionModelPicker extends StatelessWidget {
+/// Two-level cascading picker for [session]'s channel (provider/group) and
+/// model, with each model's settings (its effort, its context) beside it:
+/// the composer's, and the one a plan is started with. With no model to run
+/// on, one that sets a model up ([showModelWelcome]); nothing where the
+/// kernel picks no model.
+class SessionModelPicker extends StatefulWidget {
   const SessionModelPicker({
     super.key,
     required this.session,
@@ -35,7 +37,7 @@ class SessionModelPicker extends StatelessWidget {
 
   final ChatSession session;
 
-  /// The picker's own, to open it from a keybinding.
+  /// The model picker's own, to open it from a keybinding.
   final GlobalKey<ComposerPickerState>? pickerKey;
 
   /// See [ComposerPicker.tooltip], [ComposerPicker.tapRegionGroupId] and
@@ -44,24 +46,23 @@ class SessionModelPicker extends StatelessWidget {
   final Object? tapRegionGroupId;
   final FocusNode? focusNode;
 
+  @override
+  State<SessionModelPicker> createState() => _SessionModelPickerState();
+}
+
+class _SessionModelPickerState extends State<SessionModelPicker> {
+  final GlobalKey<ComposerPickerState> _ownModelPickerKey = GlobalKey();
+  final Map<String, String> _lastModelByChannel = {};
+
+  GlobalKey<ComposerPickerState> get _modelPickerKey =>
+      widget.pickerKey ?? _ownModelPickerKey;
+
   /// The model with its settings, e.g. "Opus · 1M · High": the context
-  /// only when it is not the standard one; its upstream before it only
-  /// when another upstream has a model of its name. The one answering in
-  /// its place ([fallback]) in its stead.
-  String _label(
-    KernelOption model,
-    List<KernelOption> options, {
-    String? fallback,
-  }) => [
-    if (fallback == null)
-      if (model.group case final group?
-          when options.any(
-            (other) =>
-                other.label == model.label && other.group?.id != group.id,
-          ))
-        group.label,
+  /// only when it is not the standard one. The one answering in its place
+  /// ([fallback]) in its stead.
+  String _label(KernelOption model, {String? fallback}) => [
     fallback ?? model.label,
-    for (final setting in session.modelSettings(model.id))
+    for (final setting in widget.session.modelSettings(model.id))
       if (setting.selected case final selected?
           when setting.kind != KernelChoiceKind.context ||
               selected != setting.options.first)
@@ -73,7 +74,9 @@ class SessionModelPicker extends StatelessWidget {
   /// cannot be set.
   ModelSettingChoice? _resumeAfterLimit(BuildContext context, String model) {
     final write = ResumeAfterResetSetting.write;
-    if (write == null || !session.continuesAfterLimit(model)) return null;
+    if (write == null || !widget.session.continuesAfterLimit(model)) {
+      return null;
+    }
     final on = KernelOption(
       'on',
       context.l10n.resumeAfterLimitToggle,
@@ -124,6 +127,64 @@ class SessionModelPicker extends StatelessWidget {
     );
   }
 
+  List<ComposerPickerFooter> _manageFooters(BuildContext context) {
+    final l10n = context.l10n;
+    return [
+      if (SettingsOpener.maybeOf(context) case final open?)
+        (
+          label: ChannelSetup.channelBuild
+              ? l10n.channelAccountTitle
+              : l10n.modelsManage,
+          icon: Icons.tune_rounded,
+          onTap: () => open(SettingsSection.models),
+        ),
+    ];
+  }
+
+  ComposerPicker _buildModelPicker(
+    BuildContext context, {
+    required List<KernelOption> options,
+    required KernelOption selected,
+    required ValueChanged<KernelOption> onSelected,
+  }) {
+    final l10n = context.l10n;
+    // Another answering in the picked one's place: its name, cautioned,
+    // the picked one a click away.
+    final fallback = widget.session.fallbackModel;
+    final picked = selected.label;
+    return ComposerPicker(
+      key: _modelPickerKey,
+      options: options,
+      selected: selected,
+      label: _label(selected, fallback: fallback),
+      foreground: fallback == null ? null : AppColors.caution,
+      // Each its name alone, one line; its maker's logo tells the rest.
+      describes: false,
+      settingsOf: (option) => [
+        ...widget.session.modelSettings(option.id),
+        ?_resumeAfterLimit(context, option.id),
+        ?_autoResetCredits(context, option.id),
+      ],
+      tooltip: fallback == null
+          ? widget.tooltip
+          : l10n.modelsFallbackHint(picked, fallback),
+      menuWidth: 260,
+      searchPlaceholder: l10n.modelsSearch,
+      footers: [
+        if (fallback != null)
+          (
+            label: l10n.modelsFallbackSwitchBack(picked),
+            icon: Icons.undo_rounded,
+            onTap: widget.session.endModelFallback,
+          ),
+        ..._manageFooters(context),
+      ],
+      tapRegionGroupId: widget.tapRegionGroupId,
+      focusNode: widget.focusNode,
+      onSelected: onSelected,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     // Its switches turned, as settings.json says.
@@ -135,57 +196,124 @@ class SessionModelPicker extends StatelessWidget {
   );
 
   Widget _build(BuildContext context) {
-    final model = session.models;
+    final model = widget.session.models;
     final l10n = context.l10n;
     if (model == null) {
-      if (!session.health.noModel) return const SizedBox.shrink();
+      if (!widget.session.health.noModel) return const SizedBox.shrink();
       return _SetUpPill(
         label: l10n.modelSetUp,
         onTap: () => unawaited(showModelWelcome(context)),
       );
     }
-    // Another answering in the picked one's place: its name, cautioned,
-    // the picked one a click away.
-    final fallback = session.fallbackModel;
-    final picked = model.selected.label;
-    return ComposerPicker(
-      key: pickerKey,
-      options: model.options,
-      selected: model.selected,
-      label: _label(model.selected, model.options, fallback: fallback),
-      foreground: fallback == null ? null : AppColors.caution,
-      // Each its name alone, one line; its maker's logo and its upstream's
-      // heading tell the rest.
-      describes: false,
-      settingsOf: (option) => [
-        ...session.modelSettings(option.id),
-        ?_resumeAfterLimit(context, option.id),
-        ?_autoResetCredits(context, option.id),
-      ],
-      tooltip: fallback == null
-          ? tooltip
-          : l10n.modelsFallbackHint(picked, fallback),
-      menuWidth: 260,
-      searchPlaceholder: l10n.modelsSearch,
-      footers: [
-        if (fallback != null)
-          (
-            label: l10n.modelsFallbackSwitchBack(picked),
-            icon: Icons.undo_rounded,
-            onTap: session.endModelFallback,
-          ),
-        if (SettingsOpener.maybeOf(context) case final open?)
-          (
-            label: ChannelSetup.channelBuild
-                ? l10n.channelAccountTitle
-                : l10n.modelsManage,
-            icon: Icons.tune_rounded,
-            onTap: () => open(SettingsSection.models),
-          ),
-      ],
-      tapRegionGroupId: tapRegionGroupId,
-      focusNode: focusNode,
+
+    final hasGroups = model.options.any((o) => o.group != null);
+    if (!hasGroups) {
+      return _buildModelPicker(
+        context,
+        options: model.options,
+        selected: model.selected,
+        onSelected: model.onSelected,
+      );
+    }
+
+    KernelOptionGroup groupOf(KernelOption option) =>
+        option.group ??
+        KernelOptionGroup(widget.session.kernel.id, widget.session.kernel.label);
+
+    final groups = <KernelOptionGroup>[];
+    final seenIds = <String>{};
+    for (final option in model.options) {
+      final g = groupOf(option);
+      if (seenIds.add(g.id)) {
+        groups.add(g);
+      }
+    }
+
+    final selectedGroup = groupOf(model.selected);
+    _lastModelByChannel[selectedGroup.id] = model.selected.id;
+
+    final channelOptions = [
+      for (final g in groups)
+        KernelOption(
+          g.id,
+          g.label,
+          Icons.hub_outlined,
+          g.warning ?? '',
+          caution: g.warning != null,
+          iconBuilder: g.iconBuilder,
+        ),
+    ];
+    final selectedChannel = channelOptions.firstWhere(
+      (c) => c.id == selectedGroup.id,
+      orElse: () => channelOptions.first,
+    );
+    final channelModels = [
+      for (final o in model.options)
+        if (groupOf(o).id == selectedChannel.id) o,
+    ];
+    final selectedModel = channelModels.contains(model.selected)
+        ? model.selected
+        : channelModels.first;
+
+    final channelPicker = ComposerPicker(
+      options: channelOptions,
+      selected: selectedChannel,
+      describes: channelOptions.any((c) => c.description.isNotEmpty),
+      descriptionAside: true,
+      menuWidth: 240,
+      searchPlaceholder: l10n.channelsSearch,
+      footers: _manageFooters(context),
+      tapRegionGroupId: widget.tapRegionGroupId,
+      focusNode: widget.focusNode,
+      onSelected: (channel) {
+        if (channel.id == selectedChannel.id) return;
+        final targetModels = [
+          for (final o in model.options)
+            if (groupOf(o).id == channel.id) o,
+        ];
+        if (targetModels.isEmpty) return;
+        final lastId = _lastModelByChannel[channel.id];
+        final next = targetModels.firstWhere(
+          (o) => o.id == lastId,
+          orElse: () => targetModels.first,
+        );
+        model.onSelected(next);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _modelPickerKey.currentState?.open();
+        });
+      },
+    );
+
+    final modelPicker = _buildModelPicker(
+      context,
+      options: channelModels,
+      selected: selectedModel,
       onSelected: model.onSelected,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final channel = Semantics(container: true, child: channelPicker);
+        final model = Semantics(container: true, child: modelPicker);
+        if (constraints.hasBoundedWidth) {
+          return PickersRow(
+            maxWidth: constraints.maxWidth,
+            children: [
+              channel,
+              const SizedBox(width: 2),
+              model,
+            ],
+          );
+        }
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            channel,
+            const SizedBox(width: 2),
+            model,
+          ],
+        );
+      },
     );
   }
 }

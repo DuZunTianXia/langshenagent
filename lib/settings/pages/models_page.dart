@@ -138,6 +138,7 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
       ProviderProtocol.agy => 'Antigravity ACP',
+      ProviderProtocol.codebuddy => 'CodeBuddy ACP',
     };
   }
 
@@ -368,7 +369,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     final providers = [
       for (final provider in _providers.providers)
         if (provider.protocol != ProviderProtocol.agy &&
-            provider.protocol != ProviderProtocol.antigravity)
+            provider.protocol != ProviderProtocol.antigravity &&
+            provider.protocol != ProviderProtocol.codebuddy)
           provider,
     ];
     ModelProvider? pinned;
@@ -495,7 +497,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           : _hostAndPort(provider)
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
-                    else if (provider.protocol == ProviderProtocol.agy)
+                    else if (provider.protocol == ProviderProtocol.agy ||
+                        provider.protocol == ProviderProtocol.codebuddy)
                       'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
@@ -1433,8 +1436,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ],
         const SizedBox(height: 16),
         _models(context),
-        // Antigravity's models are its CLI's alone: no roles to give them.
-        if (provider.protocol != ProviderProtocol.agy) ...[
+        // ACP CLI models are their CLI's alone: no roles to give them.
+        if (provider.protocol != ProviderProtocol.agy &&
+            provider.protocol != ProviderProtocol.codebuddy) ...[
           const SizedBox(height: 16),
           SettingsFolding(
             title: l10n.modelsRoles,
@@ -1468,6 +1472,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           provider = provider.copyWith(name: 'ChatGPT');
         case ProviderProtocol.antigravity || ProviderProtocol.agy:
           provider = provider.copyWith(name: 'Antigravity');
+        case ProviderProtocol.codebuddy:
+          provider = provider.copyWith(name: 'CodeBuddy');
         default:
           break;
       }
@@ -1808,7 +1814,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           entries: () => [
             for (final value in ProviderProtocol.values)
               if ((value != ProviderProtocol.agy &&
-                      value != ProviderProtocol.antigravity) ||
+                      value != ProviderProtocol.antigravity &&
+                      value != ProviderProtocol.codebuddy) ||
                   value == provider.protocol)
                 IdeMenuAction(
                   ModelsSettingsPage.protocolName(context, value),
@@ -1820,7 +1827,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
       ),
       if (!provider.protocol.usesAccounts &&
-          provider.protocol != ProviderProtocol.agy) ...[
+          provider.protocol != ProviderProtocol.agy &&
+          provider.protocol != ProviderProtocol.codebuddy) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
           description: switch (provider.protocol) {
@@ -1877,7 +1885,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
-      if (provider.protocol != ProviderProtocol.agy)
+      if (provider.protocol != ProviderProtocol.agy &&
+          provider.protocol != ProviderProtocol.codebuddy)
         SettingsRow(
           label: l10n.modelsTest,
           below: [

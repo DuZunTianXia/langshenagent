@@ -57,6 +57,8 @@ import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
 import 'kernel/antigravity/agy_runtime.dart';
+import 'kernel/codebuddy/codebuddy_accounts.dart';
+import 'kernel/codebuddy/codebuddy_auto_checkin.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_environment.dart';
@@ -619,6 +621,10 @@ void followSettingsFiles(SettingsFiles files) {
   };
   // Trigger background auto-refresh timer if configured in accounts/index.json.
   AgyRuntime.local.autoRefreshMinutes;
+  // Trigger daily CodeBuddy auto-checkin timer if enabled.
+  CodeBuddyAutoCheckinService.instance.ensureStarted(
+    CodeBuddyAccountsStore.instance,
+  );
   // The upstream that follows magpie: its models got again as it starts,
   // and now and then.
   MagpieFollow.current = MagpieFollow()..start();

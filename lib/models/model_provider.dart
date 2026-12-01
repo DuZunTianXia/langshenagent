@@ -34,7 +34,10 @@ enum ProviderProtocol {
   /// Google's Antigravity CLI (`agy`), which BaoCode installs and drives
   /// over the Agent Client Protocol: its own agent runs the conversation's
   /// turns on its models, signed in as agy is (see AgyTransport).
-  agy('antigravity-cli');
+  agy('antigravity-cli'),
+
+  /// Tencent's CodeBuddy Code CLI (`codebuddy --acp`), driven over ACP.
+  codebuddy('codebuddy-cli');
 
   const ProviderProtocol(this.id);
 
@@ -42,7 +45,8 @@ enum ProviderProtocol {
   final String id;
 
   /// Spoken to through the proxy ([ModelProxy]).
-  bool get proxied => this != anthropic && this != agy;
+  bool get proxied =>
+      this != anthropic && this != agy && this != codebuddy;
 
   /// Signed in to with accounts ([ModelProvider.accounts]), not a key and
   /// a base URL.
@@ -760,7 +764,9 @@ class ModelProvider {
   bool get connected => protocol.usesAccounts
       ? accounts.isNotEmpty
       // Antigravity's CLI: reached on this machine, signed in there.
-      : protocol == ProviderProtocol.agy || host.isNotEmpty;
+      : protocol == ProviderProtocol.agy ||
+            protocol == ProviderProtocol.codebuddy ||
+            host.isNotEmpty;
 
   ProviderAccount? account(String id) =>
       accounts.where((account) => account.id == id).firstOrNull;

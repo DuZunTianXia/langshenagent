@@ -86,10 +86,19 @@ class KernelSwitchEndpoint {
     color: _antigravityBlue,
   );
 
+  /// CodeBuddy ACP (`codebuddy --acp`).
+  static final KernelSwitchEndpoint codebuddy = KernelSwitchEndpoint.asset(
+    id: 'codebuddy-acp',
+    name: 'CodeBuddy ACP',
+    assetPath: 'assets/provider_logos/codebuddy.png',
+    color: AppColors.accent,
+  );
+
   /// Built-in endpoints indexed by [id].
   static final Map<String, KernelSwitchEndpoint> known = {
     claudeCode.id: claudeCode,
     antigravity.id: antigravity,
+    codebuddy.id: codebuddy,
   };
 
   /// Looks up a known endpoint by [id], falling back to a neutral generic

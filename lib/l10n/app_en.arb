@@ -5440,6 +5440,7 @@
   "modelsFetch": "Fetch from Upstream…",
   "modelsAddModel": "Add Model…",
   "modelsSearch": "Search models",
+  "channelsSearch": "Search channels",
   "modelsNone": "No models yet: fetch them from the upstream, or add them by hand.",
   "modelsNoMatch": "No model matches.",
   "modelsMissing": "Gone upstream",

@@ -6,6 +6,7 @@ import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/codebuddy/codebuddy_models.dart';
 import '../network/network_proxy_io.dart';
 import '../platform/data_dir.dart';
 import '../network/tls.dart';
@@ -104,6 +105,17 @@ Future<List<RemoteModel>> listUpstreamModels(
       ];
     } on AgyUnavailable catch (error) {
       throw UpstreamException(error.message);
+    }
+  }
+  if (provider.protocol == ProviderProtocol.codebuddy) {
+    try {
+      final res = await probeCodeBuddyCli();
+      return [
+        for (final model in res.models)
+          RemoteModel(model.id, label: model.name, images: true),
+      ];
+    } on Object catch (error) {
+      throw UpstreamException(error.toString());
     }
   }
   final urls = UpstreamUrls.models(provider);

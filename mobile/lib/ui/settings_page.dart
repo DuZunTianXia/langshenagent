@@ -9,6 +9,7 @@ import '../link/link_store.dart';
 import '../link/phone_link.dart';
 import '../main.dart';
 import 'antigravity_page.dart';
+import 'codebuddy_page.dart';
 import 'bot_edit_page.dart';
 import 'link_status.dart';
 import 'md/md_theme.dart';
@@ -319,6 +320,17 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => AntigravityPage(link: widget.link!),
+                    ),
+                  ),
+                ),
+                const BDivider(),
+                BCell(
+                  icon: Icons.code_rounded,
+                  title: 'CodeBuddy 多账号',
+                  subtitle: '多账号切换、中文积分额度、OAuth 授权与 JSON 导入',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => CodeBuddyPage(link: widget.link!),
                     ),
                   ),
                 ),

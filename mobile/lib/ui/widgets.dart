@@ -1276,7 +1276,9 @@ class BComposer extends StatefulWidget {
     this.live = false,
     this.stopping = false,
     this.canSend = false,
+    this.polishing = false,
     this.onAttach,
+    this.onPolish,
     this.onChanged,
     this.onSend,
     this.onStop,
@@ -1287,7 +1289,9 @@ class BComposer extends StatefulWidget {
   final bool live;
   final bool stopping;
   final bool canSend;
+  final bool polishing;
   final VoidCallback? onAttach;
+  final VoidCallback? onPolish;
   final VoidCallback? onChanged;
   final VoidCallback? onSend;
   final VoidCallback? onStop;
@@ -1342,6 +1346,27 @@ class _BComposerState extends State<BComposer> {
                     color: Colors.white,
                   ),
                 ),
+        if (widget.canSend && widget.onPolish != null) ...[
+          _ComposerRoundButton(
+            background: AppColors.surface,
+            onPressed: widget.polishing ? null : widget.onPolish,
+            child: widget.polishing
+                ? SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: AppColors.accent,
+                    ),
+                  )
+                : Icon(
+                    Icons.auto_fix_high_rounded,
+                    size: 16,
+                    color: AppColors.accent,
+                  ),
+          ),
+          const SizedBox(width: 4),
+        ],
         if (widget.canSend)
           _ComposerRoundButton(
             background: AppColors.accent,

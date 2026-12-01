@@ -37,14 +37,20 @@ Uri? providerSite(ModelProvider provider) => switch (provider.protocol) {
   ProviderProtocol.codex => Uri.https('chatgpt.com'),
   ProviderProtocol.antigravity ||
   ProviderProtocol.agy => Uri.https('antigravity.google'),
+  ProviderProtocol.codebuddy => Uri.https('www.codebuddy.cn'),
   _ => UpstreamUrls.parse(provider.baseUrl),
 };
 
 /// The logo bundled for [site], in its colors, if there is one: Antigravity's
-/// (the ACP and the legacy upstream alike). Null otherwise.
-String? bundledSiteLogo(Uri? site) => site?.host == 'antigravity.google'
-    ? 'assets/provider_logos/antigravity.png'
-    : null;
+/// (the ACP and the legacy upstream alike) and CodeBuddy's. Null otherwise.
+String? bundledSiteLogo(Uri? site) => switch (site?.host) {
+  'antigravity.google' => 'assets/provider_logos/antigravity.png',
+  'www.codebuddy.cn' ||
+  'codebuddy.cn' ||
+  'www.codebuddy.ai' ||
+  'codebuddy.ai' => 'assets/provider_logos/codebuddy.png',
+  _ => null,
+};
 
 /// Fetches, in the background, the icons of [providers]' sites that show
 /// no other: now, and as one is added or its base URL changes, so that

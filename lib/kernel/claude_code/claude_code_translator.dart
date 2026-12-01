@@ -56,6 +56,9 @@ class ClaudeTranslator {
   /// Stable kernel endpoint id for Antigravity ACP (`agy acp`).
   static const antigravityKernelId = 'antigravity-acp';
 
+  /// Stable kernel endpoint id for CodeBuddy ACP (`codebuddy --acp`).
+  static const codeBuddyKernelId = 'codebuddy-acp';
+
   /// Stable item id for the [KernelSwitchItem] shown right before [promptId].
   static String kernelSwitchItemId(String promptId) =>
       'kernel-switch:$promptId';
@@ -78,7 +81,9 @@ class ClaudeTranslator {
     }
     final id = _string(body['id']) ?? '';
     if (id.startsWith('msg_agy_')) return antigravityKernelId;
+    if (id.startsWith('msg_cb_')) return codeBuddyKernelId;
     if (body['model'] == 'antigravity') return antigravityKernelId;
+    if (body['model'] == 'codebuddy') return codeBuddyKernelId;
     return claudeCodeKernelId;
   }
 

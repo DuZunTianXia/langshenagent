@@ -12063,6 +12063,12 @@ abstract class AppLocalizations {
   /// **'Search models'**
   String get modelsSearch;
 
+  /// No description provided for @channelsSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search channels'**
+  String get channelsSearch;
+
   /// No description provided for @modelsNone.
   ///
   /// In en, this message translates to:

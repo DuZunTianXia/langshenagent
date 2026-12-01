@@ -131,6 +131,7 @@ class ChatItemView extends StatelessWidget {
         onMoveToBackground: onMoveToBackground,
       ),
       final NoticeItem notice => NoticeRow(item: notice),
+      final KernelSwitchItem switched => KernelSwitchRow(item: switched),
       final PlanItem plan => PlanCard(item: plan, onOpen: onOpenPlan),
       TerminalItem(
         :final command,
@@ -242,6 +243,8 @@ String chatItemPlainText(
       ].join('\n'),
     final AgentItem agent => AgentStep.plainText(agent, l10n: strings),
     NoticeItem(:final text) => text,
+    KernelSwitchItem(:final toKernel, :final toName) =>
+      '已无缝传递上下文到 ${KernelSwitchRow.resolveName(toKernel, toName)}',
     final PlanItem plan => PlanCard.plainText(plan, l10n: strings),
     TerminalItem(
       :final command,

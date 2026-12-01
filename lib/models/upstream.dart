@@ -139,7 +139,7 @@ abstract final class UpstreamUrls {
         // Listed by its accounts (AntigravityAccounts.listModels).
         ProviderProtocol.antigravity => const [],
         // Listed by agy itself (AgyRuntime.models).
-        ProviderProtocol.agy => const [],
+        ProviderProtocol.agy || ProviderProtocol.codebuddy => const [],
         ProviderProtocol.anthropic => switch (anthropicBase(provider.baseUrl)) {
           final base? => _anthropicModels(Uri.parse(base)),
           null => const [],
@@ -245,7 +245,8 @@ abstract final class UpstreamUrls {
             ProviderProtocol.gemini ||
             ProviderProtocol.codex ||
             ProviderProtocol.antigravity ||
-            ProviderProtocol.agy => null,
+            ProviderProtocol.agy ||
+            ProviderProtocol.codebuddy => null,
           },
           null => null,
         };

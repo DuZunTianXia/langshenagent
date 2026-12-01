@@ -4,6 +4,7 @@ import 'package:langshenagent/chat/panels/limit_reset_panel.dart';
 import 'package:langshenagent/chat/resume_after_reset.dart';
 import 'package:langshenagent/kernel/agent_kernel.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_kernel.dart';
+import 'package:langshenagent/chat/composer/composer_picker.dart';
 import 'package:langshenagent/chat/composer/session_model_picker.dart';
 import 'package:langshenagent/ide/ide_switch.dart';
 import 'package:langshenagent/models/model_provider.dart';
@@ -213,7 +214,11 @@ void main() {
     expect(session.continuesAfterLimit(own.id), isTrue);
     expect(session.continuesAfterLimit('@gw/gpt-5'), isFalse);
 
-    await tester.tap(find.byType(SessionModelPicker));
+    final pickers = find.descendant(
+      of: find.byType(SessionModelPicker),
+      matching: find.byType(ComposerPicker),
+    );
+    await tester.tap(pickers.last);
     await settle();
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);
@@ -231,6 +236,13 @@ void main() {
     expect(tester.widget<IdeSwitch>(switches.last).value, isTrue);
 
     final gateway = models.firstWhere((model) => model.id == '@gw/gpt-5');
+    // Close the open model menu, then switch channel to Gateway.
+    await tester.tapAt(Offset.zero);
+    await settle();
+    await tester.tap(pickers.first);
+    await settle();
+    await tester.tap(find.text(gateway.group!.label).last);
+    await settle();
     await mouse.moveTo(tester.getCenter(find.text(gateway.label).last));
     await settle();
     expect(find.text('Continue After Limit Reset'), findsNothing);

@@ -131,6 +131,9 @@ class ComposerPickerState extends State<ComposerPicker> {
   /// model pickers' keybindings).
   void toggle() => _setOpen(!_open);
 
+  /// Opens its menu if it is not already open.
+  void open() => _setOpen(true);
+
   final Object _tapRegion = Object();
   late List<GlobalKey> _rowKeys = _keysFor(widget.options);
   bool _open = false;

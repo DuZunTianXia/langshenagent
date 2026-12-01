@@ -30,6 +30,7 @@ import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
 import '../antigravity/agy_runtime.dart' show agyLocalBrainDir;
+import '../codebuddy/codebuddy_accounts.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -177,6 +178,7 @@ class ClaudeCodeKernel
           ..onForkedCommand = _followForked
           ..onForkedCommandEnded = _forkedEnded;
     _providers.addListener(_providersChanged);
+    CodeBuddyAccountsStore.instance.addListener(_codeBuddyAccountsChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
     _live.add(this);
     _sessionId = _context.resume?.id;
@@ -222,7 +224,8 @@ class ClaudeCodeKernel
       final window?,
     )) {
       if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) != ProviderProtocol.agy) {
+          when provider.protocolOf(info) != ProviderProtocol.agy &&
+              provider.protocolOf(info) != ProviderProtocol.codebuddy) {
         _pickedWindows[model] = window;
       }
     }
@@ -707,8 +710,12 @@ class ClaudeCodeKernel
       final agy =
           custom != null &&
           custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy;
+      final codebuddy =
+          custom != null &&
+          custom.$1.protocolOf(custom.$2) == ProviderProtocol.codebuddy;
       Map<String, String>? env;
-      if ((custom, model) case ((final provider, _), final model?) when !agy) {
+      if ((custom, model) case ((final provider, _), final model?)
+          when !agy && !codebuddy) {
         try {
           env = {
             // The window picked, as the model's own: else the CLI holds
@@ -756,6 +763,7 @@ class ClaudeCodeKernel
           // or those its roles pick (a subagent's).
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
           agy: agy,
+          codebuddy: codebuddy,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
@@ -868,7 +876,7 @@ class ClaudeCodeKernel
             .request('rename_session', {'title': title, 'source': 'host'})
             .catchError((_) => const <String, Object?>{});
       }
-      unawaited(_refreshContext(completed: _onAgy));
+      unawaited(_refreshContext(completed: _onAcp));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -1066,6 +1074,7 @@ class ClaudeCodeKernel
     _disposed = true;
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
+    CodeBuddyAccountsStore.instance.removeListener(_codeBuddyAccountsChanged);
     ExtensionSwitches.changes?.removeListener(_applySwitches);
     _live.remove(this);
     _cancelSdkCalls();
@@ -1536,7 +1545,7 @@ class ClaudeCodeKernel
           _toldContext = null;
           _resultsReading++;
           _resultsKnown = _resultsKnown && _results.rewind(itemId);
-          unawaited(_refreshContext(completed: _onAgy));
+          unawaited(_refreshContext(completed: _onAcp));
           rewound.complete(true);
         })
         .catchError((Object error) {
@@ -2483,7 +2492,7 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost),
       },
     );
-    unawaited(_refreshContext(completed: _custom == null || _onAgy));
+    unawaited(_refreshContext(completed: _custom == null || _onAcp));
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -2736,7 +2745,7 @@ class ClaudeCodeKernel
   }
 
   @override
-  List<RateLimitWindow> get accountLimits => _onAgy ? const [] : _limits;
+  List<RateLimitWindow> get accountLimits => _onAcp ? const [] : _limits;
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -2765,7 +2774,7 @@ class ClaudeCodeKernel
   @override
   Future<void> refreshUsage() {
     // Antigravity ACP has no official quota API.
-    if (_onAgy) {
+    if (_onAcp) {
       _reportStats();
       return Future.value();
     }
@@ -2879,9 +2888,9 @@ class ClaudeCodeKernel
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? const [] : _limits,
-        limitsState: _onAgy ? LimitsState.idle : _limitsState,
-        limitsOffBy: _onAgy ? null : _limitsOffBy,
+        limits: _onAcp ? const [] : _limits,
+        limitsState: _onAcp ? LimitsState.idle : _limitsState,
+        limitsOffBy: _onAcp ? null : _limitsOffBy,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,
@@ -3608,7 +3617,7 @@ class ClaudeCodeKernel
   @override
   int get contextWindow => _contextReported && _launchedWindow == _autocompact
       ? _contextWindow
-      : _autocompact ?? (_onAgy ? 0 : 200000);
+      : _autocompact ?? (_onAcp ? 0 : 200000);
 
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
@@ -3702,7 +3711,7 @@ class ClaudeCodeKernel
       }
       if (!identical(control, _control)) return;
       _refreshApplied();
-      await _refreshContext(completed: _onAgy);
+      await _refreshContext(completed: _onAcp);
     });
   }
 
@@ -3777,10 +3786,11 @@ class ClaudeCodeKernel
   /// The provider and model of the user's [_model] picks, if it is one.
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
-  /// Whether the model picked is Antigravity's, run on its CLI.
-  bool get _onAgy => switch (_custom) {
+  /// Whether the model picked runs on an ACP CLI (Antigravity or CodeBuddy).
+  bool get _onAcp => switch (_custom) {
     (final provider, final info) =>
-      provider.protocolOf(info) == ProviderProtocol.agy,
+      provider.protocolOf(info) == ProviderProtocol.agy ||
+      provider.protocolOf(info) == ProviderProtocol.codebuddy,
     null => false,
   };
 
@@ -3789,6 +3799,9 @@ class ClaudeCodeKernel
     (final provider, final info)
         when provider.protocolOf(info) == ProviderProtocol.agy =>
       ClaudeTranslator.antigravityKernelId,
+    (final provider, final info)
+        when provider.protocolOf(info) == ProviderProtocol.codebuddy =>
+      ClaudeTranslator.codeBuddyKernelId,
     _ => ClaudeTranslator.claudeCodeKernelId,
   };
 
@@ -3801,6 +3814,11 @@ class ClaudeCodeKernel
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.
   String _providerKeyOf(String? model) => switch (_resolveCustom(model)) {
+    (final provider, final info)
+        when provider.protocolOf(info) == ProviderProtocol.codebuddy =>
+      '${provider.id}|${provider.launchFingerprint}|'
+          '${CodeBuddyAccountsStore.instance.activeAccount?.id ?? ''}|'
+          '${CodeBuddyAccountsStore.instance.effectiveProxyFor(CodeBuddyAccountsStore.instance.activeAccount) ?? ''}',
     (final provider, _) => '${provider.id}|${provider.launchFingerprint}',
     null => '',
   };
@@ -3833,6 +3851,13 @@ class ClaudeCodeKernel
   /// Whether the conversation has begun: going on with it on another
   /// provider is a restart.
   bool get _conversationStarted => _sent.isNotEmpty || _context.resume != null;
+
+  void _codeBuddyAccountsChanged() {
+    if (_disposed || _transport == null) return;
+    if (_launched?.codebuddy == true && _providerKey != _launchedProvider) {
+      release();
+    }
+  }
 
   void _providersChanged() {
     if (_disposed) return;
@@ -3888,7 +3913,8 @@ class ClaudeCodeKernel
     // Its own effort and context, if it had them: not the one before's.
     final targetIsAgy = switch (target) {
       (final provider, final info) =>
-        provider.protocolOf(info) == ProviderProtocol.agy,
+        provider.protocolOf(info) == ProviderProtocol.agy ||
+            provider.protocolOf(info) == ProviderProtocol.codebuddy,
       null => false,
     };
     if (!targetIsAgy) {
@@ -4008,7 +4034,8 @@ class ClaudeCodeKernel
   /// compaction), else as picked (null for the CLI's own).
   int? get _autocompact => switch (_custom) {
     (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy =>
+        when provider.protocolOf(info) == ProviderProtocol.agy ||
+            provider.protocolOf(info) == ProviderProtocol.codebuddy =>
       null,
     (_, final info) => _windowFor(info),
     null => _window,
@@ -4120,7 +4147,10 @@ class ClaudeCodeKernel
       // Antigravity ACP manages its own context window and compaction, so it
       // offers no context size choice.
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return const [];
+        if (provider.protocolOf(info) == ProviderProtocol.agy ||
+            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+          return const [];
+        }
         return [
           for (final tokens in info.contextOptions)
             KernelOption(
@@ -4141,7 +4171,10 @@ class ClaudeCodeKernel
     },
     selected: () {
       if (_custom case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        if (provider.protocolOf(info) == ProviderProtocol.agy ||
+            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+          return null;
+        }
         return '${_windowFor(info)}';
       }
       // Shown as picked until the process restarts with it, as the next
@@ -4159,7 +4192,10 @@ class ClaudeCodeKernel
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        if (provider.protocolOf(info) == ProviderProtocol.agy ||
+            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+          return null;
+        }
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
@@ -4171,7 +4207,8 @@ class ClaudeCodeKernel
     },
     select: (model, id) {
       if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.agy) {
+          when provider.protocolOf(info) == ProviderProtocol.agy ||
+              provider.protocolOf(info) == ProviderProtocol.codebuddy) {
         return;
       }
       final switching = model != this.model.selected;
@@ -4349,7 +4386,7 @@ class ClaudeCodeKernel
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
-          mode == _cliApproval || (_onAgy && mode == 'default');
+          mode == _cliApproval || (_onAcp && mode == 'default');
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();

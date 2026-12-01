@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart'
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/antigravity/agy_runtime.dart';
+import '../kernel/codebuddy/codebuddy_accounts.dart';
+import '../kernel/codebuddy/codebuddy_quota.dart';
 import '../kernel/kernel_types.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
@@ -35,6 +37,7 @@ class LinkQuota {
     providers,
     codex,
     _agyNotifier,
+    CodeBuddyAccountsStore.instance,
   ]);
 
   /// The provider of [session]'s model, when it has ChatGPT accounts.
@@ -48,15 +51,18 @@ class LinkQuota {
     };
   }
 
-  bool _isAgy(ChatSession session) {
+  bool _isAgy(ChatSession session) =>
+      _protocolOf(session) == ProviderProtocol.agy;
+
+  bool _isCodeBuddy(ChatSession session) =>
+      _protocolOf(session) == ProviderProtocol.codebuddy;
+
+  ProviderProtocol? _protocolOf(ChatSession session) {
     final ref = parseModelRef(session.selected(KernelChoiceKind.model));
     final provider = providers.provider(ref?.provider);
-    if (provider == null) return false;
+    if (provider == null) return null;
     final model = ref == null ? null : provider.model(ref.model);
-    return (model != null
-            ? provider.protocolOf(model)
-            : provider.protocol) ==
-        ProviderProtocol.agy;
+    return model != null ? provider.protocolOf(model) : provider.protocol;
   }
 
   /// [session]'s quota now; null when it has none told here (another
@@ -67,6 +73,9 @@ class LinkQuota {
     }
     if (_isAgy(session)) {
       return _agyAccounts(session);
+    }
+    if (_isCodeBuddy(session)) {
+      return _codeBuddyAccounts();
     }
     // Another provider's model: its limits are its own.
     if (parseModelRef(session.selected(KernelChoiceKind.model)) != null) {
@@ -125,10 +134,63 @@ class LinkQuota {
           await agy.refreshAccountQuota(current.id);
         }
       }
+    } else if (_isCodeBuddy(session)) {
+      final store = CodeBuddyAccountsStore.instance;
+      if (force) {
+        for (final acc in store.accounts) {
+          final res = await fetchCodeBuddyQuota(
+            acc,
+            proxy: store.effectiveProxyFor(acc),
+          );
+          if (res.account.accessToken != acc.accessToken) {
+            store.upsertAccount(res.account);
+          }
+          store.updateQuota(acc.id, res.quota);
+        }
+      } else if (store.activeAccount case final current?) {
+        final res = await fetchCodeBuddyQuota(
+          current,
+          proxy: store.effectiveProxyFor(current),
+        );
+        if (res.account.accessToken != current.accessToken) {
+          store.upsertAccount(res.account);
+        }
+        store.updateQuota(current.id, res.quota);
+      }
     } else if (force &&
         parseModelRef(session.selected(KernelChoiceKind.model)) == null) {
       await session.refreshUsage();
     }
+  }
+
+  Map<String, Object?> _codeBuddyAccounts() {
+    final store = CodeBuddyAccountsStore.instance;
+    final accounts = store.accounts;
+    final activeId = store.activeAccount?.id;
+    return {
+      'provider': 'CodeBuddy',
+      'codebuddy': true,
+      'accounts': [
+        for (final account in accounts)
+          {
+            'id': account.id,
+            'name': account.displayName,
+            'plan': account.variant == CodeBuddyVariant.ai ? 'AI' : 'CN',
+            if (account.id == activeId) 'current': true,
+            'at': ?account.quota?.updatedAt?.millisecondsSinceEpoch,
+            'windows': [
+              for (final pkg
+                  in account.quota?.packages ?? const <CodeBuddyCreditPackage>[])
+                {
+                  'name': pkg.displayName,
+                  'left': pkg.percentRemaining,
+                  'resets': ?pkg.expireAt?.millisecondsSinceEpoch,
+                  'match': true,
+                },
+            ],
+          },
+      ],
+    };
   }
 
   Map<String, Object?> _agyAccounts(ChatSession session) {

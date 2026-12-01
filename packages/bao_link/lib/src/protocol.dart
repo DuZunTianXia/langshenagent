@@ -56,6 +56,18 @@ abstract final class LinkMethods {
   /// behind it. Answered with `{"session"}`.
   static const send = 'send';
 
+  /// `{"session", "text"}`: starts a `/btw` aside conversation beside `session`.
+  /// Answered with `{"session": asideSessionId}`.
+  static const aside = 'aside';
+
+  /// `{"session"}`: forks `session` into a new conversation.
+  /// Answered with `{"session": forkedSessionId}`.
+  static const fork = 'fork';
+
+  /// `{"session"?, "text"}`: polishes `text` using the desktop's auxiliary
+  /// model. Answered with `{"text"}`.
+  static const polish = 'polish';
+
   /// `{"session", "index", "text", "images"?, "mentions"?,
   /// "revertFiles"?}`: the user's message at `index` (counted from the
   /// phone's first item, as an update's `start` is) sent again as this, as
@@ -206,6 +218,10 @@ abstract final class LinkMethods {
   /// Cockpit Tools JSON import/export, quota refresh, per-account proxy,
   /// and global-proxy/TUN conflict detection.
   static const agy = 'agy';
+
+  /// `{"action", ...}`: CodeBuddy (ACP) multi-account management, OAuth QR
+  /// login, JSON import/export, credit quota refresh, proxy, and model config.
+  static const codebuddy = 'codebuddy';
 
   /// `{"project"}`: the new agent the project's next conversation starts,
   /// as the desktop's New Chat has it ready: `{"session"}`. Not listed
@@ -1090,6 +1106,8 @@ class LinkSessionUpdate {
     this.context,
     this.quota,
     this.queued,
+    this.asides,
+    this.commands,
   });
 
   factory LinkSessionUpdate.fromJson(Map<String, Object?> json) =>
@@ -1129,6 +1147,14 @@ class LinkSessionUpdate {
           _ => null,
         },
         queued: switch (json['queued']) {
+          final List<Object?> list => [for (final entry in list) _map(entry)],
+          _ => null,
+        },
+        asides: switch (json['asides']) {
+          final List<Object?> list => [for (final entry in list) _map(entry)],
+          _ => null,
+        },
+        commands: switch (json['commands']) {
           final List<Object?> list => [for (final entry in list) _map(entry)],
           _ => null,
         },
@@ -1188,6 +1214,14 @@ class LinkSessionUpdate {
   /// session's kernel support server-side queueing; null when they do not.
   final List<Map<String, Object?>>? queued;
 
+  /// Inline `/btw` aside conversations anchored to items in this session:
+  /// `{"at", "id", "title", "status", "unread"}`.
+  final List<Map<String, Object?>>? asides;
+
+  /// Slash commands available on this session's kernel:
+  /// `{"name", "description", "hint"?}`.
+  final List<Map<String, Object?>>? commands;
+
   Map<String, Object?> toJson() => {
     'session': session,
     'start': start,
@@ -1203,6 +1237,8 @@ class LinkSessionUpdate {
     'context': ?context,
     'quota': ?quota,
     'queued': ?queued,
+    'asides': ?asides,
+    'commands': ?commands,
   };
 }
 

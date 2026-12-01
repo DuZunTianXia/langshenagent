@@ -34,8 +34,9 @@ List<IdeMenuEntry> auxiliaryModelEntries(
       onSelected: () => onPick(builtinProviderId),
     ),
   for (final provider in providers.enabled)
-    // The Antigravity CLI is no API to ask.
-    if (provider.protocol != ProviderProtocol.agy)
+    // ACP CLI upstreams (Antigravity / CodeBuddy) are not APIs to ask.
+    if (provider.protocol != ProviderProtocol.agy &&
+        provider.protocol != ProviderProtocol.codebuddy)
       IdeMenuAction(
         provider.name,
         checked: parseModelRef(current)?.provider == provider.id,

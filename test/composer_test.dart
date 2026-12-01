@@ -1600,7 +1600,7 @@ void main() {
           of: find.byType(ChatHistoryView),
           matching: find.byType(ComposerPicker),
         ),
-        findsNWidgets(3), // Mode, approvals, model.
+        findsNWidgets(4), // Mode, approvals, channel, model.
       );
       expect(
         tester.widget<MarkdownEditor>(editorInHistory()).focusNode!.hasFocus,

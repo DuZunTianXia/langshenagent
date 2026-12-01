@@ -60,6 +60,7 @@ class ClaudeLaunch {
     this.env,
     this.builtinCore = false,
     this.agy = false,
+    this.codebuddy = false,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
@@ -188,6 +189,9 @@ class ClaudeLaunch {
   /// level, [env] none.
   final bool agy;
 
+  /// Whether it runs on Tencent's CodeBuddy CLI (`codebuddy --acp`).
+  final bool codebuddy;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -246,6 +250,7 @@ class ClaudeLaunch {
     env: env ?? this.env,
     builtinCore: builtinCore,
     agy: agy,
+    codebuddy: codebuddy,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,

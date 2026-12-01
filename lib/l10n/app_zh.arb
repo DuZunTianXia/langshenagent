@@ -1993,6 +1993,7 @@
   "modelsFetch": "从上游获取…",
   "modelsAddModel": "手动添加…",
   "modelsSearch": "搜索模型",
+  "channelsSearch": "搜索渠道",
   "modelsNone": "还没有模型：从上游获取，或手动添加。",
   "modelsNoMatch": "没有匹配的模型。",
   "modelsMissing": "上游已下架",
