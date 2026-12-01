@@ -1,30 +1,30 @@
 {
   "version": "2.0.11+44",
-  "pubDate": "2026-12-01T23:03:15.062092Z",
+  "pubDate": "2026-12-01T23:11:45.838763Z",
   "platforms": {
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-arm64.zip?sha256=466a1ceef2bbc96d",
-      "size": 32306641,
-      "sha256": "466a1ceef2bbc96d8a923b25700397ca8a26d29c38a3687f8365f86e1a27fd1e",
-      "signature": "75I7bpU6p+H0LuL92B/ZoKCmNKUcnAyQ/AkMOG05x5QI5BM3f1txdUNY0vi8DyBHk162YQQSXHi/7XJ8az2RDA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-arm64.zip?sha256=1b01a7621dcf3de0",
+      "size": 32306736,
+      "sha256": "1b01a7621dcf3de0d9950e3231a2b18ddc21c6e7d4bdd1c3879cf5942b2b6828",
+      "signature": "CEDrz8peuxULwb6TzEkKI+dEhNtLaaCfYTUSqxsEvlaWyX3nozYTGaMNjApA5IDgsuFB2xnI2yhnitdINw5WBA=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-x64.zip?sha256=d27c024ee234fa27",
-      "size": 34015039,
-      "sha256": "d27c024ee234fa278a9b15b694da07e37872ad9f5a90332e5840191e70ccd145",
-      "signature": "IY3832xhuOPCUlasmNrAjvE5Bepuc7t0+TXf4xvyZhAF4Uplogj3TsarpzZYcmwJkaMqZvRVropXiN83D9WdCg=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-x64.zip?sha256=ddb165c0639f5cf8",
+      "size": 34014847,
+      "sha256": "ddb165c0639f5cf8e777d9317a39d49d13c1de4352a11e39d9bac720cf2b5aef",
+      "signature": "AGJuspN7MELCeH5Rt6MQ31Lg+X2z+bhgAXcBgarHyjPnoFNoBi9fE9DfIcO5B0srZRCfuOV0WCx+XQuVUj1QAQ=="
     }
   },
   "downloads": {
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-arm64.dmg?sha256=30349caccef5aa9b",
-      "size": 22876829,
-      "sha256": "30349caccef5aa9bc90bc5e724b6a0bb64e46f6bb963b1d47a970e4891a1d955"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-arm64.dmg?sha256=8fda37f463939f2a",
+      "size": 22876161,
+      "sha256": "8fda37f463939f2a54f97358bd4d2dfda6853ee7cf8041c55ec5063f56000c34"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-x64.dmg?sha256=7768adf1460c622b",
-      "size": 25536832,
-      "sha256": "7768adf1460c622bc1dac73940b75a97939c9cb24ad2d27cb1883b56f4e6a8cd"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-x64.dmg?sha256=41ce26cac36e6571",
+      "size": 25537796,
+      "sha256": "41ce26cac36e657142562f3a4c498d850471fed48323e2da625f8b957eaa010c"
     }
   }
 }
