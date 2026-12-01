@@ -1180,6 +1180,81 @@ class _AntigravityPageState extends State<AntigravityPage> {
                         ),
                       ),
                     ),
+                  () {
+                    const presets = {0, 5, 10, 15, 30, 60};
+                    final isCustom = !presets.contains(autoRefresh);
+                    return GestureDetector(
+                      onTap: () async {
+                        final raw = await showBPrompt(
+                          context,
+                          title: '自定义刷新间隔（分钟）',
+                          hint: '输入大于 0 的整数，如 3、20',
+                          initial: autoRefresh > 0 ? '$autoRefresh' : '15',
+                          confirm: '保存',
+                        );
+                        if (raw == null || !mounted) return;
+                        final parsed = int.tryParse(raw.trim());
+                        if (parsed == null || parsed <= 0) {
+                          showBToast(context, '请输入大于 0 的整数分钟数', isError: true);
+                          return;
+                        }
+                        if (autoRefresh == parsed) return;
+                        PhonePlatform.haptic('selection');
+                        final prev = autoRefresh;
+                        setSheetState(() => autoRefresh = parsed);
+                        try {
+                          await widget.link.agy({
+                            'action': 'setAutoRefresh',
+                            'minutes': parsed,
+                          });
+                          if (mounted) {
+                            setState(() => _autoRefreshMinutes = parsed);
+                          }
+                        } on Object catch (failure) {
+                          setSheetState(() => autoRefresh = prev);
+                          if (mounted) {
+                            showBToast(
+                              context,
+                              _formatError(failure),
+                              isError: true,
+                            );
+                          }
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isCustom
+                              ? AppColors.accent.withValues(
+                                  alpha: MdTheme.dark ? 0.2 : 0.14,
+                                )
+                              : AppColors.bubbleFill,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: isCustom
+                                ? AppColors.accent
+                                : AppColors.partBorder,
+                            width: isCustom ? 1.1 : 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          isCustom ? '自定义（$autoRefresh 分钟）' : '自定义…',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: isCustom
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: isCustom
+                                ? AppColors.accent
+                                : AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    );
+                  }(),
                 ],
               ),
               const SizedBox(height: 14),
@@ -1482,10 +1557,159 @@ class _AntigravityPageState extends State<AntigravityPage> {
     );
   }
 
+  void _showModelsConfigSheet() {
+    PhonePlatform.haptic('selection');
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final enabledCount = _models.where((m) => m.enabled).length;
+          return SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.72,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 4, 10, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '模型配置',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                '已启用 $enabledCount / ${_models.length} 个模型',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (_models.isNotEmpty) ...[
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () async {
+                              await _setAllModels(true);
+                              if (sheetCtx.mounted) setSheetState(() {});
+                            },
+                            child: const Text('全选', style: TextStyle(fontSize: 12.5)),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () async {
+                              await _setAllModels(false);
+                              if (sheetCtx.mounted) setSheetState(() {});
+                            },
+                            child: const Text('全不选', style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ],
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: _refreshingModels
+                              ? null
+                              : () async {
+                                  final future = _refreshModels();
+                                  if (sheetCtx.mounted) setSheetState(() {});
+                                  await future;
+                                  if (sheetCtx.mounted) setSheetState(() {});
+                                },
+                          icon: _refreshingModels
+                              ? SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: AppColors.accent,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('刷新', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: AppColors.partBorder),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                      child: _models.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 24),
+                              child: Center(
+                                child: Text(
+                                  '暂无可用模型，请点击右上角「刷新」拉取。',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.textMuted,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final model in _models)
+                                  FilterChip(
+                                    selected: model.enabled,
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      model.name,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                    onSelected: (v) async {
+                                      await _toggleModel(model, v);
+                                      if (sheetCtx.mounted) {
+                                        setSheetState(() {});
+                                      }
+                                    },
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildEnableAndModelsCard() {
     final enabledCount = _models.where((m) => m.enabled).length;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
       decoration: BoxDecoration(
         color: AppColors.surfaceRaised,
         borderRadius: BorderRadius.circular(14),
@@ -1529,83 +1753,47 @@ class _AntigravityPageState extends State<AntigravityPage> {
           ),
           const SizedBox(height: 8),
           Divider(height: 1, color: AppColors.partBorder),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Text(
-                '模型配置',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const Spacer(),
-              if (_models.isNotEmpty) ...[
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
+          InkWell(
+            onTap: _showModelsConfigSheet,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.tune_rounded,
+                    size: 16,
+                    color: AppColors.textMuted,
                   ),
-                  onPressed: () => _setAllModels(true),
-                  child: const Text('全选', style: TextStyle(fontSize: 12)),
-                ),
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                  onPressed: () => _setAllModels(false),
-                  child: const Text('全不选', style: TextStyle(fontSize: 12)),
-                ),
-              ],
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                ),
-                onPressed: _refreshingModels ? null : _refreshModels,
-                icon: _refreshingModels
-                    ? SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: AppColors.accent,
-                        ),
-                      )
-                    : const Icon(Icons.refresh_rounded, size: 15),
-                label: const Text('刷新模型', style: TextStyle(fontSize: 12)),
-              ),
-            ],
-          ),
-          if (_models.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                '暂无可用模型，请点击右上角「刷新模型」拉取。',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-              ),
-            )
-          else ...[
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final model in _models)
-                  FilterChip(
-                    selected: model.enabled,
-                    visualDensity: VisualDensity.compact,
-                    label: Text(
-                      model.name,
-                      style: const TextStyle(fontSize: 12),
+                  const SizedBox(width: 8),
+                  Text(
+                    '模型配置',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.textPrimary,
                     ),
-                    onSelected: (v) => _toggleModel(model, v),
                   ),
-              ],
+                  const Spacer(),
+                  Text(
+                    _models.isEmpty
+                        ? '点击拉取'
+                        : '已选 $enabledCount/${_models.length}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: AppColors.textFaint,
+                  ),
+                ],
+              ),
             ),
-          ],
+          ),
         ],
       ),
     );

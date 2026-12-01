@@ -1391,7 +1391,7 @@ class _StatusPill extends StatelessWidget {
 
 /// A workspace's page (as the official's project view): its name on top,
 /// its agents under it, each opening its conversation.
-class _WorkspacePage extends StatelessWidget {
+class _WorkspacePage extends StatefulWidget {
   const _WorkspacePage({
     required this.link,
     required this.project,
@@ -1405,8 +1405,25 @@ class _WorkspacePage extends StatelessWidget {
   final String fallback;
 
   @override
+  State<_WorkspacePage> createState() => _WorkspacePageState();
+}
+
+class _WorkspacePageState extends State<_WorkspacePage> {
+  final Set<String> _expanded = {};
+
+  void _toggleExpanded(String parentId) {
+    setState(() {
+      if (!_expanded.remove(parentId)) {
+        _expanded.add(parentId);
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final name = project?.name ?? fallback;
+    final link = widget.link;
+    final project = widget.project;
+    final name = project?.name ?? widget.fallback;
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -1433,7 +1450,7 @@ class _WorkspacePage extends StatelessWidget {
                 ? null
                 : () async {
                     try {
-                      final session = await link.draft(project!.id);
+                      final session = await link.draft(project.id);
                       if (session != null && context.mounted) {
                         Navigator.of(context).push(
                           MaterialPageRoute(
@@ -1457,7 +1474,7 @@ class _WorkspacePage extends StatelessWidget {
           final sessions = [
             for (final session in link.state?.sessions ??
                 const <SessionSummary>[])
-              if (project == null || session.project == project!.id) session,
+              if (project == null || session.project == project.id) session,
           ]..sort((a, b) {
               if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
               return b.updatedAt.compareTo(a.updatedAt);
@@ -1469,6 +1486,7 @@ class _WorkspacePage extends StatelessWidget {
               subtitle: '点右上角可以在此工作区新建对话。',
             );
           }
+          final (:roots, :childrenByParent) = groupSessionsByParent(sessions);
           return RefreshIndicator(
             onRefresh: () => link.refresh(),
             color: AppColors.accent,
@@ -1480,9 +1498,40 @@ class _WorkspacePage extends StatelessWidget {
                   padding: EdgeInsets.zero,
                   child: Column(
                     children: [
-                      for (var index = 0; index < sessions.length; index++) ...[
-                        _SessionRow(link: link, session: sessions[index]),
-                        if (index < sessions.length - 1) const BDivider(),
+                      for (var index = 0; index < roots.length; index++) ...[
+                        () {
+                          final root = roots[index];
+                          final children =
+                              childrenByParent[root.id] ??
+                              const <SessionSummary>[];
+                          final expanded =
+                              children.isNotEmpty &&
+                              _expanded.contains(root.id);
+                          return Column(
+                            children: [
+                              _SessionRow(
+                                link: link,
+                                session: root,
+                                children: children,
+                                expanded: expanded,
+                                onToggleChildren: children.isEmpty
+                                    ? null
+                                    : () => _toggleExpanded(root.id),
+                              ),
+                              if (expanded)
+                                for (final child in children) ...[
+                                  const BDivider(),
+                                  BChildSessionIndent(
+                                    child: _SessionRow(
+                                      link: link,
+                                      session: child,
+                                    ),
+                                  ),
+                                ],
+                            ],
+                          );
+                        }(),
+                        if (index < roots.length - 1) const BDivider(),
                       ],
                     ],
                   ),
@@ -1497,10 +1546,19 @@ class _WorkspacePage extends StatelessWidget {
 }
 
 class _SessionRow extends StatelessWidget {
-  const _SessionRow({required this.link, required this.session});
+  const _SessionRow({
+    required this.link,
+    required this.session,
+    this.children = const [],
+    this.expanded = false,
+    this.onToggleChildren,
+  });
 
   final PhoneLink link;
   final SessionSummary session;
+  final List<SessionSummary> children;
+  final bool expanded;
+  final VoidCallback? onToggleChildren;
 
   @override
   Widget build(BuildContext context) {
@@ -1538,12 +1596,33 @@ class _SessionRow extends StatelessWidget {
           ],
         ),
         title: session.title.isEmpty ? '未命名' : session.title,
-        titleTrailing: isRunning
-            ? _StatusPill(label: '进行中', color: AppColors.accent)
-            : needsInput
-            ? _StatusPill(
-                label: '待输入',
-                color: Theme.of(context).colorScheme.error,
+        titleTrailing: (isRunning || needsInput || children.isNotEmpty)
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isRunning)
+                    _StatusPill(label: '进行中', color: AppColors.accent)
+                  else if (needsInput)
+                    _StatusPill(
+                      label: '待输入',
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  if ((isRunning || needsInput) && children.isNotEmpty)
+                    const SizedBox(width: 6),
+                  if (children.isNotEmpty && onToggleChildren != null)
+                    BChildSessionsToggle(
+                      count: children.length,
+                      expanded: expanded,
+                      hasRunning: children.any(
+                        (c) => c.status == LinkSessionStatus.running,
+                      ),
+                      hasNeedsInput: children.any(
+                        (c) => c.status == LinkSessionStatus.needsInput,
+                      ),
+                      hasUnread: children.any((c) => c.unread),
+                      onTap: onToggleChildren!,
+                    ),
+                ],
               )
             : null,
         titleWeight: session.unread || isRunning || needsInput

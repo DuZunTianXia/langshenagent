@@ -3115,6 +3115,18 @@ class _StatusLine extends StatelessWidget {
         ),
       );
     }
+    if (feed.quota case final quota?) {
+      final summary = _quotaChipSummary(quota);
+      if (children.isNotEmpty) children.add(const SizedBox(width: 8));
+      children.add(
+        _StatusChip(
+          icon: summary.warn ? Codicons.warning : Codicons.dashboard,
+          label: summary.label,
+          accent: summary.warn,
+          onTap: () => _showQuota(context),
+        ),
+      );
+    }
     if (children.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
@@ -3134,6 +3146,67 @@ class _StatusLine extends StatelessWidget {
       return '${k.toStringAsFixed(k >= 100 ? 0 : 1)}K';
     }
     return '$tokens';
+  }
+
+  static ({String label, bool warn}) _quotaChipSummary(
+    Map<String, Object?> quota,
+  ) {
+    final accounts = [
+      for (final item in (quota['accounts'] as List?) ?? const [])
+        if (item is Map) item.cast<String, Object?>(),
+    ];
+    final back = quota['back'];
+    if (back is int) {
+      return (label: '额度已用尽', warn: true);
+    }
+    final current =
+        accounts.where((a) => a['current'] == true).firstOrNull ??
+        accounts.firstOrNull;
+    if (current == null) {
+      return (label: '无可用账号', warn: true);
+    }
+    final allWindows = [
+      for (final w in (current['windows'] as List?) ?? const [])
+        if (w is Map) w.cast<String, Object?>(),
+    ];
+    final matchedWindows = [
+      for (final w in allWindows)
+        if (w['match'] == true) w,
+    ];
+    final windows = matchedWindows.isNotEmpty ? matchedWindows : allWindows;
+    final warn = windows.any((w) => ((w['left'] as num?) ?? 100) <= 10);
+    final rawName = (current['name'] as String? ?? '').split('@').first.trim();
+    final shortName = rawName.characters.length > 12
+        ? '${rawName.characters.take(11)}…'
+        : rawName;
+    final parts = [
+      if (accounts.length > 1 && shortName.isNotEmpty) shortName,
+      if (windows.isEmpty)
+        '额度未知'
+      else
+        for (final w in windows)
+          () {
+            final name = (w['name'] as String? ?? '').trim();
+            final left = ((w['left'] as num?) ?? 0).round();
+            return name.isEmpty ? '$left%' : '$name $left%';
+          }(),
+    ];
+    return (label: parts.join(' · '), warn: warn);
+  }
+
+  void _showQuota(BuildContext context) {
+    PhonePlatform.haptic('selection');
+    unawaited(link.quota(feed.session).catchError((_) {}));
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surfaceRaised,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => _QuotaSheet(link: link, feed: feed),
+    );
   }
 
   void _showContextUsage(BuildContext context, Map<String, Object?> info) {
@@ -3351,6 +3424,275 @@ class _StatusChip extends StatelessWidget {
 
 /// Bottom sheet displaying the session's context window usage breakdown
 /// (`used`, `window`, `compactAt`, and `parts`).
+class _QuotaSheet extends StatefulWidget {
+  const _QuotaSheet({required this.link, required this.feed});
+
+  final PhoneLink link;
+  final SessionFeed feed;
+
+  @override
+  State<_QuotaSheet> createState() => _QuotaSheetState();
+}
+
+class _QuotaSheetState extends State<_QuotaSheet> {
+  bool _refreshing = false;
+  String? _switchingId;
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await widget.link.quota(widget.feed.session);
+    } on Object catch (error) {
+      if (mounted) showBToast(context, '刷新失败：$error', isError: true);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  Future<void> _switchAccount(String id, String name) async {
+    if (_switchingId != null) return;
+    setState(() => _switchingId = id);
+    try {
+      await widget.link.agy({'action': 'switch', 'id': id});
+      unawaited(widget.link.quota(widget.feed.session).catchError((_) {}));
+      if (!mounted) return;
+      showBToast(context, '已切换至 $name');
+      Navigator.of(context).pop();
+    } on Object catch (error) {
+      if (mounted) {
+        showBToast(context, '切换失败：$error', isError: true);
+        setState(() => _switchingId = null);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.72,
+        ),
+        child: ListenableBuilder(
+          listenable: widget.feed,
+          builder: (context, _) {
+            final quota = widget.feed.quota;
+            final provider = quota?['provider'] as String? ?? '额度';
+            final isAgy = quota?['agy'] == true;
+            final accounts = [
+              for (final item in (quota?['accounts'] as List?) ?? const [])
+                if (item is Map) item.cast<String, Object?>(),
+            ];
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          provider,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '刷新额度',
+                        onPressed: _refreshing ? null : _refresh,
+                        icon: _refreshing
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                    child: accounts.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Text(
+                              '暂无账号额度信息',
+                              style: TextStyle(
+                                color: AppColors.textMuted,
+                                fontSize: 13,
+                              ),
+                            ),
+                          )
+                        : Column(
+                            children: [
+                              for (final account in accounts) ...[
+                                _buildAccountCard(account, isAgy),
+                                const SizedBox(height: 10),
+                              ],
+                            ],
+                          ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAccountCard(Map<String, Object?> account, bool isAgy) {
+    final id = account['id'] as String?;
+    final name = account['name'] as String? ?? '未命名账号';
+    final plan = account['plan'] as String?;
+    final isCurrent = account['current'] == true;
+    final canSwitch = isAgy && !isCurrent && id != null && id.isNotEmpty;
+    final switching = _switchingId != null && _switchingId == id;
+    final windows = [
+      for (final w in (account['windows'] as List?) ?? const [])
+        if (w is Map) w.cast<String, Object?>(),
+    ];
+    return Material(
+      color: AppColors.bubbleFill,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: canSwitch ? () => _switchAccount(id, name) : null,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (isCurrent)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '当前',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    )
+                  else if (canSwitch)
+                    switching
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Text(
+                            '点击切换',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.accent,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                  if (plan != null && plan.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      plan,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (windows.isEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '额度未知',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                for (final w in windows) _buildWindowRow(w),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWindowRow(Map<String, Object?> w) {
+    final name = (w['name'] as String? ?? '').trim();
+    final left = ((w['left'] as num?) ?? 0).clamp(0, 100).toDouble();
+    final color = left <= 10
+        ? AppColors.removed
+        : left <= 30
+        ? AppColors.caution
+        : AppColors.accent;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 110,
+            child: Text(
+              name.isEmpty ? '配额' : name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+          ),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: left / 100,
+                minHeight: 5,
+                backgroundColor: AppColors.partBorder.withValues(alpha: 0.4),
+                valueColor: AlwaysStoppedAnimation<Color>(color),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            '${left.round()}%',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppColors.textPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ContextUsageSheet extends StatelessWidget {
   const _ContextUsageSheet({required this.info});
 

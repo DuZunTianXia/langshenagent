@@ -718,6 +718,8 @@ class PhoneLink extends ChangeNotifier {
     final list = [...sessions];
     list[index] = SessionSummary(
       id: old.id,
+      alias: old.alias,
+      parentId: old.parentId,
       project: old.project,
       title: old.title,
       updatedAt: DateTime.now(),
@@ -800,6 +802,8 @@ class PhoneLink extends ChangeNotifier {
             changed = true;
             return SessionSummary(
               id: session.id,
+              alias: session.alias,
+              parentId: session.parentId,
               project: session.project,
               title: session.title,
               updatedAt: session.updatedAt,

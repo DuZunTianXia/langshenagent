@@ -1844,3 +1844,127 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext {
     return accepted;
   }
 }
+
+/// Groups [sessions] into top-level [roots] and child lists keyed by parent id.
+///
+/// A child whose parent is not present in [sessions] is promoted to [roots] so
+/// it is never hidden.
+({List<SessionSummary> roots, Map<String, List<SessionSummary>> childrenByParent})
+groupSessionsByParent(List<SessionSummary> sessions) {
+  final ids = {for (final session in sessions) session.id};
+  final roots = <SessionSummary>[];
+  final childrenByParent = <String, List<SessionSummary>>{};
+  for (final session in sessions) {
+    final parentId = session.parentId;
+    if (parentId != null && parentId != session.id && ids.contains(parentId)) {
+      childrenByParent.putIfAbsent(parentId, () => []).add(session);
+    } else {
+      roots.add(session);
+    }
+  }
+  return (roots: roots, childrenByParent: childrenByParent);
+}
+
+/// Compact tappable pill on a parent session row to expand or collapse its
+/// orchestrated child sessions.
+class BChildSessionsToggle extends StatelessWidget {
+  const BChildSessionsToggle({
+    super.key,
+    required this.count,
+    required this.expanded,
+    required this.onTap,
+    this.hasRunning = false,
+    this.hasNeedsInput = false,
+    this.hasUnread = false,
+  });
+
+  final int count;
+  final bool expanded;
+  final VoidCallback onTap;
+  final bool hasRunning;
+  final bool hasNeedsInput;
+  final bool hasUnread;
+
+  @override
+  Widget build(BuildContext context) {
+    final statusColor = hasNeedsInput
+        ? Theme.of(context).colorScheme.error
+        : hasRunning
+        ? AppColors.accent
+        : hasUnread
+        ? AppColors.accent
+        : null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: AppColors.bubbleFill,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: AppColors.partBorder.withValues(alpha: 0.7),
+            width: 0.75,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedRotation(
+              turns: expanded ? 0.25 : 0,
+              duration: const Duration(milliseconds: 150),
+              child: Icon(
+                Icons.chevron_right_rounded,
+                size: 14,
+                color: AppColors.textMuted,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Text(
+              '$count',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textMuted,
+              ),
+            ),
+            if (!expanded && statusColor != null) ...[
+              const SizedBox(width: 4),
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Indents an orchestrated child session row with a subtle vertical guide line.
+class BChildSessionIndent extends StatelessWidget {
+  const BChildSessionIndent({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: 22),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(
+            color: AppColors.partBorder.withValues(alpha: 0.85),
+            width: 1.5,
+          ),
+        ),
+      ),
+      child: Padding(padding: const EdgeInsets.only(left: 4), child: child),
+    ),
+  );
+}

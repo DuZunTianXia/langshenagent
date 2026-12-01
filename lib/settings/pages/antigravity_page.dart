@@ -1300,6 +1300,68 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     );
   }
 
+  Future<void> _applyAutoRefresh(int minutes) async {
+    _runtime.setAutoRefreshMinutes(minutes);
+    setState(() {});
+    _notify(
+      minutes > 0 ? '已开启后台定时刷新：每 $minutes 分钟自动更新配额' : '已关闭定时刷新配额',
+    );
+  }
+
+  Future<void> _promptCustomAutoRefresh() async {
+    final current = _runtime.autoRefreshMinutes;
+    final ctrl = TextEditingController(
+      text: current > 0 ? '$current' : '15',
+    );
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: SettingsColors.card,
+        title: Text('自定义定时刷新间隔', style: SettingsText.title),
+        content: SizedBox(
+          width: 280,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            style: SettingsText.label,
+            decoration: const InputDecoration(
+              labelText: '间隔（分钟）',
+              hintText: '输入大于 0 的整数，例如 3、20、120',
+            ),
+            onSubmitted: (value) {
+              final parsed = int.tryParse(value.trim());
+              if (parsed != null && parsed > 0) {
+                Navigator.of(context).pop(parsed);
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(ctrl.text.trim());
+              if (parsed == null || parsed <= 0) {
+                _notify('请输入大于 0 的整数分钟数', isError: true);
+                return;
+              }
+              Navigator.of(context).pop(parsed);
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (minutes != null && mounted) {
+      await _applyAutoRefresh(minutes);
+    }
+  }
+
   Widget _buildAutoRefreshButton() {
     const intervals = <(int, String)>[
       (0, '关闭自动刷新'),
@@ -1311,16 +1373,17 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     ];
     final current = _runtime.autoRefreshMinutes;
     final active = current > 0;
+    final isCustom = active && intervals.every((e) => e.$1 != current);
     final accent = themeColors['focusBorder'];
 
     return PopupMenuButton<int>(
       tooltip: active ? '定时刷新配额：每 $current 分钟' : '定时刷新配额（已关闭）',
       onSelected: (minutes) {
-        _runtime.setAutoRefreshMinutes(minutes);
-        setState(() {});
-        _notify(
-          minutes > 0 ? '已开启后台定时刷新：每 $minutes 分钟自动更新配额' : '已关闭定时刷新配额',
-        );
+        if (minutes < 0) {
+          unawaited(_promptCustomAutoRefresh());
+        } else {
+          unawaited(_applyAutoRefresh(minutes));
+        }
       },
       itemBuilder: (_) => [
         for (final (minutes, label) in intervals)
@@ -1340,6 +1403,24 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
               ],
             ),
           ),
+        const PopupMenuDivider(),
+        PopupMenuItem<int>(
+          value: -1,
+          child: Row(
+            children: [
+              Icon(
+                isCustom ? Codicons.check : Codicons.edit,
+                size: 13,
+                color: isCustom ? accent : SettingsColors.iconTertiary,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                isCustom ? '自定义（每 $current 分钟）…' : '自定义时间…',
+                style: SettingsText.label,
+              ),
+            ],
+          ),
+        ),
       ],
       child: Container(
         height: 30,

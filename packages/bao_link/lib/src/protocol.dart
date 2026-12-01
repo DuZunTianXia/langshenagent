@@ -803,6 +803,7 @@ class SessionSummary {
     this.mode,
     this.permission,
     this.alias,
+    this.parentId,
   });
 
   factory SessionSummary.fromJson(Map<String, Object?> json) => SessionSummary(
@@ -821,6 +822,7 @@ class SessionSummary {
     mode: json['mode'] as String?,
     permission: json['permission'] as String?,
     alias: json['alias'] as String?,
+    parentId: json['parent'] as String?,
   );
 
   final String id;
@@ -841,6 +843,7 @@ class SessionSummary {
   final String? model;
   final String? mode;
   final String? permission;
+  final String? parentId;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -854,6 +857,7 @@ class SessionSummary {
     'mode': ?mode,
     'permission': ?permission,
     'alias': ?alias,
+    'parent': ?parentId,
   };
 }
 

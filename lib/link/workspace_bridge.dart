@@ -339,6 +339,8 @@ class WorkspaceBridge {
             workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final included = threads.take(maxSessions).toList();
+    final includedIds = {for (final thread in included) idOf(thread)};
     final l10n = workspace.l10n();
     return LinkState(
       device: device(),
@@ -354,31 +356,38 @@ class WorkspaceBridge {
           ),
       ],
       sessions: [
-        for (final thread in threads.take(maxSessions))
-          SessionSummary(
-            id: idOf(thread),
-            alias: _aliasOf(thread),
-            project: thread.project.path,
-            title: thread.localizedTitle(l10n),
-            updatedAt: thread.updatedAt,
-            status: switch (thread.shownStatus) {
-              ThreadStatus.needsInput => LinkSessionStatus.needsInput,
-              ThreadStatus.running => LinkSessionStatus.running,
-              ThreadStatus.unread ||
-              ThreadStatus.idle => LinkSessionStatus.idle,
-            },
-            unread: thread.status == ThreadStatus.unread,
-            pinned: thread.pinned,
-            model: thread.isOpen
-                ? thread.session.selected(KernelChoiceKind.model)
-                : null,
-            mode: thread.isOpen
-                ? thread.session.selected(KernelChoiceKind.mode)
-                : null,
-            permission: thread.isOpen
-                ? thread.session.selected(KernelChoiceKind.permission)
-                : null,
-          ),
+        for (final thread in included)
+          () {
+            final parent = workspace.parentOf(thread);
+            final parentId = parent == null ? null : idOf(parent);
+            return SessionSummary(
+              id: idOf(thread),
+              alias: _aliasOf(thread),
+              parentId: parentId != null && includedIds.contains(parentId)
+                  ? parentId
+                  : null,
+              project: thread.project.path,
+              title: thread.localizedTitle(l10n),
+              updatedAt: thread.updatedAt,
+              status: switch (thread.shownStatus) {
+                ThreadStatus.needsInput => LinkSessionStatus.needsInput,
+                ThreadStatus.running => LinkSessionStatus.running,
+                ThreadStatus.unread ||
+                ThreadStatus.idle => LinkSessionStatus.idle,
+              },
+              unread: thread.status == ThreadStatus.unread,
+              pinned: thread.pinned,
+              model: thread.isOpen
+                  ? thread.session.selected(KernelChoiceKind.model)
+                  : null,
+              mode: thread.isOpen
+                  ? thread.session.selected(KernelChoiceKind.mode)
+                  : null,
+              permission: thread.isOpen
+                  ? thread.session.selected(KernelChoiceKind.permission)
+                  : null,
+            );
+          }(),
       ],
       bots: [
         if (bots case final bots?)

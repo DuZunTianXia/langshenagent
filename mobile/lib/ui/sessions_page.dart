@@ -232,14 +232,31 @@ String _projectName(LinkState state, String id) {
   return '';
 }
 
-class _AgentsTab extends StatelessWidget {
+class _AgentsTab extends StatefulWidget {
   const _AgentsTab({required this.link, required this.state});
 
   final PhoneLink link;
   final LinkState state;
 
   @override
+  State<_AgentsTab> createState() => _AgentsTabState();
+}
+
+class _AgentsTabState extends State<_AgentsTab> {
+  final Set<String> _expanded = {};
+
+  void _toggleExpanded(String parentId) {
+    setState(() {
+      if (!_expanded.remove(parentId)) {
+        _expanded.add(parentId);
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final link = widget.link;
+    final state = widget.state;
     // Pinned first, then by most recent.
     final sessions = [...state.sessions]
       ..sort((a, b) {
@@ -287,8 +304,34 @@ class _AgentsTab extends StatelessWidget {
                   ],
                 ),
               ),
-              for (final session in entry.value)
-                _SessionTile(link: link, session: session),
+              for (final grouped in [groupSessionsByParent(entry.value)])
+                for (final root in grouped.roots) ...[
+                  () {
+                    final children =
+                        grouped.childrenByParent[root.id] ??
+                        const <SessionSummary>[];
+                    final expanded =
+                        children.isNotEmpty && _expanded.contains(root.id);
+                    return Column(
+                      children: [
+                        _SessionTile(
+                          link: link,
+                          session: root,
+                          children: children,
+                          expanded: expanded,
+                          onToggleChildren: children.isEmpty
+                              ? null
+                              : () => _toggleExpanded(root.id),
+                        ),
+                        if (expanded)
+                          for (final child in children)
+                            BChildSessionIndent(
+                              child: _SessionTile(link: link, session: child),
+                            ),
+                      ],
+                    );
+                  }(),
+                ],
             ],
           ],
         ),
@@ -381,10 +424,19 @@ class _NewChatButton extends StatelessWidget {
 }
 
 class _SessionTile extends StatelessWidget {
-  const _SessionTile({required this.link, required this.session});
+  const _SessionTile({
+    required this.link,
+    required this.session,
+    this.children = const [],
+    this.expanded = false,
+    this.onToggleChildren,
+  });
 
   final PhoneLink link;
   final SessionSummary session;
+  final List<SessionSummary> children;
+  final bool expanded;
+  final VoidCallback? onToggleChildren;
 
   @override
   Widget build(BuildContext context) {
@@ -451,6 +503,21 @@ class _SessionTile extends StatelessWidget {
                   ],
                 ),
               ),
+              if (children.isNotEmpty && onToggleChildren != null) ...[
+                const SizedBox(width: 8),
+                BChildSessionsToggle(
+                  count: children.length,
+                  expanded: expanded,
+                  hasRunning: children.any(
+                    (c) => c.status == LinkSessionStatus.running,
+                  ),
+                  hasNeedsInput: children.any(
+                    (c) => c.status == LinkSessionStatus.needsInput,
+                  ),
+                  hasUnread: children.any((c) => c.unread),
+                  onTap: onToggleChildren!,
+                ),
+              ],
               if (session.unread) ...[
                 const SizedBox(width: 8),
                 Container(

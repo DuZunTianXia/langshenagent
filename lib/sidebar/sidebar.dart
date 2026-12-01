@@ -3920,6 +3920,12 @@ class _ThreadRow extends StatelessWidget {
           icon: Codicons.debugDisconnect,
           onSelected: detach,
         ),
+      if (asides case (:final count, :final folded, :final onToggle))
+        SidebarMenuItem(
+          folded ? l10n.sidebarUnfoldAsides(count) : l10n.sidebarFoldAsides,
+          icon: folded ? Icons.unfold_more_rounded : Icons.unfold_less_rounded,
+          onSelected: onToggle,
+        ),
       // A conversation to copy: none before the first message.
       if (thread.id != null && (!thread.isOpen || thread.session.canFork))
         SidebarMenuItem(
@@ -3990,15 +3996,17 @@ class _ThreadRow extends StatelessWidget {
                           width: 14,
                           child: Center(
                             child: switch (asides) {
-                              final asides? when active => _AsidesArrow(
-                                folded: asides.folded,
-                                tooltip: asides.folded
-                                    ? context.l10n.sidebarUnfoldAsides(
-                                        asides.count,
-                                      )
-                                    : context.l10n.sidebarFoldAsides,
-                                onTap: asides.onToggle,
-                              ),
+                              final asides?
+                                  when active || status == ThreadStatus.idle =>
+                                _AsidesArrow(
+                                  folded: asides.folded,
+                                  tooltip: asides.folded
+                                      ? context.l10n.sidebarUnfoldAsides(
+                                          asides.count,
+                                        )
+                                      : context.l10n.sidebarFoldAsides,
+                                  onTap: asides.onToggle,
+                                ),
                               _ => StatusIndicator(status),
                             },
                           ),
@@ -4155,13 +4163,15 @@ class _ThreadRow extends StatelessWidget {
     Widget gap(Widget child) =>
         Padding(padding: const EdgeInsets.only(left: 6), child: child);
     return [
-      // The last to give way: what is not listed under it.
-      if (asides case (:final count, folded: true, :final onToggle))
+      // The last to give way: what is not listed under it (or can be folded).
+      if (asides case (:final count, :final folded, :final onToggle))
         GiveWay(
           priority: 4,
           gap(
             IdeHover(
-              message: l10n.sidebarUnfoldAsides(count),
+              message: folded
+                  ? l10n.sidebarUnfoldAsides(count)
+                  : l10n.sidebarFoldAsides,
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
@@ -4169,7 +4179,9 @@ class _ThreadRow extends StatelessWidget {
                   onTap: onToggle,
                   child: _TagPill(
                     color: selected ? foreground : AppColors.textMuted,
-                    icon: Codicons.commentDiscussion,
+                    icon: folded
+                        ? Codicons.commentDiscussion
+                        : Icons.keyboard_arrow_up_rounded,
                     label: '$count',
                   ),
                 ),

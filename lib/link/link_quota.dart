@@ -1,7 +1,11 @@
-import 'package:flutter/foundation.dart' show Listenable;
+import 'dart:async';
+
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, Listenable, VoidCallback;
 
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/antigravity/agy_runtime.dart';
 import '../kernel/kernel_types.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
@@ -10,17 +14,28 @@ import '../models/model_providers.dart';
 
 /// A conversation's quota as the phone reads it (see
 /// [LinkSessionUpdate.quota]): on a model of ChatGPT accounts, theirs, as
-/// the bar under the composer has it (ChatQuotaBar); on Claude's own, the
-/// plan's limits, as its kernel tells them.
+/// the bar under the composer has it (ChatQuotaBar); on Antigravity ACP,
+/// its saved account slots; on Claude's own, the plan's limits, as its
+/// kernel tells them.
 class LinkQuota {
-  LinkQuota({required this.providers, required this.codex});
+  LinkQuota({required this.providers, required this.codex, AgyRuntime? agy})
+    : _agy = agy {
+    _agyNotifier = _AgyChangeNotifier(() => this.agy);
+  }
 
   final ModelProviders providers;
   final CodexService codex;
+  final AgyRuntime? _agy;
+  AgyRuntime get agy => _agy ?? AgyRuntime.local;
+  late final _AgyChangeNotifier _agyNotifier;
 
   /// Tells when what [of] gives may have changed, but for the session's
   /// own (its limits, its model).
-  late final Listenable changes = Listenable.merge([providers, codex]);
+  late final Listenable changes = Listenable.merge([
+    providers,
+    codex,
+    _agyNotifier,
+  ]);
 
   /// The provider of [session]'s model, when it has ChatGPT accounts.
   ModelProvider? _provider(ChatSession session) {
@@ -33,11 +48,25 @@ class LinkQuota {
     };
   }
 
+  bool _isAgy(ChatSession session) {
+    final ref = parseModelRef(session.selected(KernelChoiceKind.model));
+    final provider = providers.provider(ref?.provider);
+    if (provider == null) return false;
+    final model = ref == null ? null : provider.model(ref.model);
+    return (model != null
+            ? provider.protocolOf(model)
+            : provider.protocol) ==
+        ProviderProtocol.agy;
+  }
+
   /// [session]'s quota now; null when it has none told here (another
   /// provider's model, an API key).
   Map<String, Object?>? of(ChatSession session) {
     if (_provider(session) case final provider?) {
       return _accounts(session, provider);
+    }
+    if (_isAgy(session)) {
+      return _agyAccounts(session);
     }
     // Another provider's model: its limits are its own.
     if (parseModelRef(session.selected(KernelChoiceKind.model)) != null) {
@@ -74,10 +103,85 @@ class LinkQuota {
   Future<void> refresh(ChatSession session, {bool force = true}) async {
     if (_provider(session) case final provider?) {
       await codex.refreshUsage(provider, force: force);
+    } else if (_isAgy(session)) {
+      final accounts = agy.accounts;
+      if (force) {
+        await Future.wait([
+          for (final account in accounts) agy.refreshAccountQuota(account.id),
+        ]);
+      } else {
+        final activeId = agy.activeAccountId;
+        final current = accounts.isEmpty
+            ? null
+            : (activeId == null
+                  ? accounts.first
+                  : accounts.where((a) => a.id == activeId).firstOrNull ??
+                        accounts.first);
+        if (current != null &&
+            (current.quotas.isEmpty ||
+                current.quotaUpdatedAt == null ||
+                DateTime.now().difference(current.quotaUpdatedAt!) >=
+                    CodexService.usageMaxAge)) {
+          await agy.refreshAccountQuota(current.id);
+        }
+      }
     } else if (force &&
         parseModelRef(session.selected(KernelChoiceKind.model)) == null) {
       await session.refreshUsage();
     }
+  }
+
+  Map<String, Object?> _agyAccounts(ChatSession session) {
+    final accounts = agy.accounts;
+    final activeId = agy.activeAccountId;
+    final model = parseModelRef(session.selected(KernelChoiceKind.model))?.model;
+    return {
+      'provider': 'Antigravity',
+      'agy': true,
+      'accounts': [
+        for (final account in accounts)
+          () {
+            final matched = _agyTilesForModel(account.quotas, model).toSet();
+            return {
+              'id': account.id,
+              'name': account.email ?? account.label,
+              'plan': ?account.plan,
+              if (account.id == activeId ||
+                  (activeId == null && identical(account, accounts.first)))
+                'current': true,
+              'at': ?account.quotaUpdatedAt?.millisecondsSinceEpoch,
+              'windows': [
+                for (final tile in account.quotas)
+                  {
+                    'name': tile.label,
+                    'left': tile.percentage,
+                    'resets': ?tile.resetsAt?.millisecondsSinceEpoch,
+                    if (matched.contains(tile)) 'match': true,
+                  },
+              ],
+            };
+          }(),
+      ],
+    };
+  }
+
+  static List<AgyQuotaTile> _agyTilesForModel(
+    List<AgyQuotaTile> tiles,
+    String? model,
+  ) {
+    if (tiles.isEmpty || model == null || model.isEmpty) return tiles;
+    final lower = model.toLowerCase();
+    final family = lower.contains('claude')
+        ? 'claude'
+        : lower.contains('gemini')
+        ? 'gemini'
+        : null;
+    if (family == null) return tiles;
+    final filtered = [
+      for (final tile in tiles)
+        if (tile.label.toLowerCase().contains(family)) tile,
+    ];
+    return filtered.isEmpty ? tiles : filtered;
   }
 
   Map<String, Object?> _accounts(ChatSession session, ModelProvider provider) {
@@ -140,5 +244,37 @@ class LinkQuota {
           : ((1 - limit.utilization) * 100).clamp(0, 100).round(),
       'resets': ?resets?.millisecondsSinceEpoch,
     };
+  }
+}
+
+class _AgyChangeNotifier extends ChangeNotifier {
+  _AgyChangeNotifier(this._runtime);
+
+  final AgyRuntime Function() _runtime;
+  StreamSubscription<void>? _sub;
+
+  @override
+  void addListener(VoidCallback listener) {
+    final had = hasListeners;
+    super.addListener(listener);
+    if (!had && hasListeners) {
+      _sub = _runtime().onAccountsChanged.listen((_) => notifyListeners());
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      unawaited(_sub?.cancel());
+      _sub = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sub?.cancel());
+    _sub = null;
+    super.dispose();
   }
 }
