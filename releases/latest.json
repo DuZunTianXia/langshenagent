@@ -1,78 +1,30 @@
 {
-  "version": "2.0.10+43",
-  "pubDate": "2026-11-28T22:32:28.221131Z",
-  "notes": {
-    "en": "### Antigravity Multi-Account Management & Dedicated Proxy (Desktop + Mobile)\n- **Standalone Antigravity Account Manager**: Cockpit-Tools-style account cards with 2×2 quota progress & reset countdowns, plan filters, notes & tags, email privacy masking, and instant mid-conversation account switching.\n- **Cockpit Tools JSON Import / Export**: Import accounts (including `refresh_token`) directly from Cockpit Tools JSON and use them immediately without re-authenticating.\n- **Per-Account Dedicated Proxy & Latency Test**: Configure per-account or default HTTP / SOCKS5 proxies with built-in connectivity and latency testing.\n- **Global Proxy / TUN Conflict Detection**: Automatically detects macOS global proxy and TUN interfaces that could override dedicated proxies, with one-click direct vs. proxy exit IP verification.\n- **Mobile Companion Support**: Manage Antigravity accounts, quotas, Cockpit JSON import/export, and dedicated proxies directly from the mobile app, plus a fix for a navigation crash during pairing.",
-    "zh": "### Antigravity 多账号管理与独立代理（桌面端 + 移动端）\n- **独立 Antigravity 多账号控制台**：支持账号卡片、2×2 配额进度与重置倒计时、套餐筛选与排序、备注与标签、隐私邮箱遮罩、对话中无感即时切换账号。\n- **Cockpit Tools 兼容导入导出**：支持一键导入 Cockpit Tools JSON（含 `refresh_token`），无需重复登录即可在 CLI 与对话中使用。\n- **账号独立代理与测速**：支持为每个账号单独配置 HTTP / SOCKS5 专属代理（或继承全局默认代理），内置连通性测试与延迟显示。\n- **全局代理 / TUN 冲突检测**：自动检测系统全局代理与 Clash/Surge TUN 虚拟网卡冲突，并提供本机直连 IP 与独立代理出口 IP 对比验证。\n- **移动端同步支持**：手机端「设置 → Antigravity 多账号」完整支持上述账号管理、配额刷新、JSON 导入导出与独立代理配置；同时修复扫码配对时的页面跳转异常。"
-  },
+  "version": "2.0.11+44",
+  "pubDate": "2026-12-01T23:03:15.062092Z",
   "platforms": {
-    "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-setup.exe?sha256=30d0188944b44995",
-      "size": 27215974,
-      "sha256": "30d0188944b4499582716b7febc5e972f583b2d9a3cec0940293cc325bea2d59",
-      "signature": "+zZ+dEaKi9mcdw4fxLXeP+kPH6bA4fJT6FT1T+HwcjiThdSnQU5ExEpwtL49nzkjgxO8z3RbdGJdFQSeKhDPBQ=="
-    },
-    "windows-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-setup-arm64.exe?sha256=386fa3e0cf3e921e",
-      "size": 25810654,
-      "sha256": "386fa3e0cf3e921e913b4c3fd9bb4adfd213e24025ec1afcfcf220f14c978e78",
-      "signature": "Pe3EyMnKS6KbMVjIV7+rR+3QRhV28Aq5oo8x4Fr5x/p/ufpSKDCx02uzKgWdAqto3/pBcJ2Lh8CLNHOstx3kBA=="
-    },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-mac-arm64.zip?sha256=964f07079671bf6b",
-      "size": 31620163,
-      "sha256": "964f07079671bf6be44425af8740fed03d1ee10b1925b4164c325efadd13069c",
-      "signature": "nhquQzQP7vOa/QAi5gPpnES907sscedEoubbgMciWYEBNdNOG5O2KnN20H7As7KVaTfbYrNI6AC67S5PZ3LHCA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-arm64.zip?sha256=466a1ceef2bbc96d",
+      "size": 32306641,
+      "sha256": "466a1ceef2bbc96d8a923b25700397ca8a26d29c38a3687f8365f86e1a27fd1e",
+      "signature": "75I7bpU6p+H0LuL92B/ZoKCmNKUcnAyQ/AkMOG05x5QI5BM3f1txdUNY0vi8DyBHk162YQQSXHi/7XJ8az2RDA=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-mac-x64.zip?sha256=0ac3e1ebee3ad639",
-      "size": 33305809,
-      "sha256": "0ac3e1ebee3ad639fac925662bc384270148dab631e3ee2ad4fe57b1732b317f",
-      "signature": "7N8Y414jwz+mO8LBatrnXSmf9Aqk5XXs6v/2gkYc1+IpwdjKyVCScoqZmPaJQr/LNilbFgB3mS8c1HFl4aSkDg=="
-    },
-    "linux-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-linux-amd64.deb?sha256=178828dc840e1edf",
-      "size": 23273244,
-      "sha256": "178828dc840e1edf251f0ec6ba15a57489e7340df540ae0b1d346cfdfcd78312",
-      "signature": "t2TIrxlsSnLILpbR+KJ+nXAPdQNtE5npeyKW+zrDcB5ozRjU88LxBdhSZ4JDPGyvmTpugA5OnnSr8exDfPE2CA=="
-    },
-    "linux-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-linux-arm64.deb?sha256=2127bf6905e43652",
-      "size": 21740088,
-      "sha256": "2127bf6905e436529907f0578ca5c91fb81575a1c593e2c05c30a5b8421d6ff2",
-      "signature": "4amPPnbk/+GK/F46IRuD6HxXpScSbTzEg104/wXRKaEIQ9TAHoE/QMC/Dwvu/VZHtD6KfpDWdVnRA4RNgg47DA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-mac-x64.zip?sha256=d27c024ee234fa27",
+      "size": 34015039,
+      "sha256": "d27c024ee234fa278a9b15b694da07e37872ad9f5a90332e5840191e70ccd145",
+      "signature": "IY3832xhuOPCUlasmNrAjvE5Bepuc7t0+TXf4xvyZhAF4Uplogj3TsarpzZYcmwJkaMqZvRVropXiN83D9WdCg=="
     }
   },
   "downloads": {
-    "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-setup.exe?sha256=30d0188944b44995",
-      "size": 27215974,
-      "sha256": "30d0188944b4499582716b7febc5e972f583b2d9a3cec0940293cc325bea2d59"
-    },
-    "windows-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-setup-arm64.exe?sha256=386fa3e0cf3e921e",
-      "size": 25810654,
-      "sha256": "386fa3e0cf3e921e913b4c3fd9bb4adfd213e24025ec1afcfcf220f14c978e78"
-    },
-    "linux-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-linux-amd64.deb?sha256=178828dc840e1edf",
-      "size": 23273244,
-      "sha256": "178828dc840e1edf251f0ec6ba15a57489e7340df540ae0b1d346cfdfcd78312"
-    },
-    "linux-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-linux-arm64.deb?sha256=2127bf6905e43652",
-      "size": 21740088,
-      "sha256": "2127bf6905e436529907f0578ca5c91fb81575a1c593e2c05c30a5b8421d6ff2"
-    },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-arm64.dmg?sha256=b3bc9b8e1e2f5ada",
-      "size": 22379403,
-      "sha256": "b3bc9b8e1e2f5adaa8c1ffc3ca511d8bb2c6e84720cabf52ce59e27d56335b50"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-arm64.dmg?sha256=30349caccef5aa9b",
+      "size": 22876829,
+      "sha256": "30349caccef5aa9bc90bc5e724b6a0bb64e46f6bb963b1d47a970e4891a1d955"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.10/LangshenAgent-2.0.10-x64.dmg?sha256=fa3bf24c11037470",
-      "size": 25000793,
-      "sha256": "fa3bf24c110374704a7fd734f3fbec68dba363a954df32c6ca7eeae815bc2213"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.11/LangshenAgent-2.0.11-x64.dmg?sha256=7768adf1460c622b",
+      "size": 25536832,
+      "sha256": "7768adf1460c622bc1dac73940b75a97939c9cb24ad2d27cb1883b56f4e6a8cd"
     }
   }
 }
