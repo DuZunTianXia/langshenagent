@@ -72,7 +72,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   );
 
   CodeBuddyTransport._(this.launch, AcpTransport rawTransport, this._store)
-    : _currentModel = launch.model {
+    : _currentModel = launch.model,
+      _mode = launch.permissionMode,
+      _effort = launch.settings['effortLevel'] as String? {
     // Prevent unhandled async error if _boot() fails before any caller awaits _ready.
     _ready.future.ignore();
     _conn = AcpConnection(
@@ -100,13 +102,19 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   final Completer<void> _exited = Completer();
   final Completer<void> _ready = Completer();
 
+  final List<Map<String, Object?>> _queue = [];
+  bool _turning = false;
+  bool _turnCancelled = false;
   String? _acpSessionId;
   String? _syncedUuid;
   String? _currentModel;
+  String? _mode;
+  String? _effort;
   DateTime? _lastQuotaCheckAt;
   bool _closed = false;
   int _controlSeq = 0;
   int _msgSeq = 0;
+  int _planSeq = 0;
   String? _openBlockId;
   String? _openBlockType; // 'thinking' or 'text'
   final StringBuffer _openBlockText = StringBuffer();
@@ -129,6 +137,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   void close() {
     if (_closed) return;
     _closed = true;
+    _queue.clear();
     for (final p in _pendingPerms.values) {
       if (!p.completer.isCompleted) {
         p.completer.complete({
@@ -140,6 +149,68 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     _conn.close();
   }
 
+  Future<String> _ensureAcpSession() async {
+    if (_acpSessionId case final existing? when existing.isNotEmpty) {
+      return existing;
+    }
+    // Always create a fresh ACP session and rely on SessionStore +
+    // handoffReminder for cross-kernel / restart / rewind context transfer.
+    final res = await _conn.request('session/new', {
+      'cwd': launch.cwd,
+      'mcpServers': const <Object?>[],
+    });
+    final sid = res['sessionId'] as String?;
+    if (sid == null || sid.isEmpty) {
+      throw const AcpError(-32000, 'CodeBuddy session/new returned no sessionId');
+    }
+    _acpSessionId = sid;
+
+    if (res['models'] case final Map m when m['availableModels'] is List) {
+      _models = [
+        for (final item in m['availableModels'] as List)
+          if (item is Map && item['modelId'] is String)
+            {
+              'value': item['modelId'],
+              'displayName': item['name'] ?? item['modelId'],
+              'description': item['description'] ?? '',
+            },
+      ];
+    }
+    if (_currentModel case final model? when model.isNotEmpty) {
+      try {
+        await _conn.request('session/set_model', {
+          'sessionId': sid,
+          'modelId': model,
+        });
+      } on AcpError {
+        // Best-effort initial model selection.
+      }
+    }
+    if (_mode case final mode? when mode.isNotEmpty) {
+      try {
+        await _conn.request('session/set_config_option', {
+          'sessionId': sid,
+          'configId': 'mode',
+          'value': mode,
+        });
+      } on AcpError {
+        // Best-effort initial mode selection.
+      }
+    }
+    if (_effort case final effort? when effort.isNotEmpty) {
+      try {
+        await _conn.request('session/set_config_option', {
+          'sessionId': sid,
+          'configId': 'thought_level',
+          'value': effort,
+        });
+      } on AcpError {
+        // Best-effort initial effort selection.
+      }
+    }
+    return sid;
+  }
+
   Future<void> _boot() async {
     try {
       await _conn.request('initialize', {
@@ -147,59 +218,16 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         'clientCapabilities': const <String, Object?>{},
         'clientInfo': const {'name': 'langshenagent', 'version': '1.0.0'},
       });
-      // Always create a fresh ACP session and rely on SessionStore +
-      // handoffReminder for cross-kernel / restart context transfer.
-      // Calling `session/load` with BaoCode's shared session UUID would either
-      // return `{}` without `sessionId` or replay stale CodeBuddy-only turns.
-      final res = await _conn.request('session/new', {
-        'cwd': launch.cwd,
-        'mcpServers': const <Object?>[],
-      });
-      _acpSessionId = res['sessionId'] as String?;
-      if (_acpSessionId == null || _acpSessionId!.isEmpty) {
-        throw const AcpError(-32000, 'CodeBuddy session/new returned no sessionId');
-      }
-
-      if (res['models'] case final Map m when m['availableModels'] is List) {
-        _models = [
-          for (final item in m['availableModels'] as List)
-            if (item is Map && item['modelId'] is String)
-              {
-                'value': item['modelId'],
-                'displayName': item['name'] ?? item['modelId'],
-                'description': item['description'] ?? '',
-              },
-        ];
-      }
-      if (launch.model case final model? when _acpSessionId != null) {
-        try {
-          await _conn.request('session/set_model', {
-            'sessionId': _acpSessionId,
-            'modelId': model,
-          });
-        } on AcpError {
-          // Best-effort initial model selection.
-        }
-      }
-      if (launch.permissionMode case final mode? when _acpSessionId != null) {
-        try {
-          await _conn.request('session/set_config_option', {
-            'sessionId': _acpSessionId,
-            'configId': 'mode',
-            'value': mode,
-          });
-        } on AcpError {
-          // Best-effort initial mode selection.
-        }
-      }
+      await _ensureAcpSession();
 
       if (!_ready.isCompleted) _ready.complete();
       _emit({
         'type': 'system',
         'subtype': 'init',
         'session_id': _store.sessionId,
-        'model': launch.model ?? '',
-        'permissionMode': launch.permissionMode ?? 'default',
+        'model': _currentModel ?? '',
+        'permissionMode': _mode ?? 'default',
+        'capabilities': const ['interrupt_send_now_v1'],
         'tools': const <String>[],
         'slash_commands': [
           for (final c in _commands) c['name'],
@@ -221,7 +249,50 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       case 'control_response':
         _handleControlResponse(message);
       case 'user':
-        unawaited(_handleUserMessage(message));
+        _enqueueUserMessage(message);
+    }
+  }
+
+  void _enqueueUserMessage(Map<String, Object?> message) {
+    final priority = message['priority'];
+    if (priority == 'now' && _turning) {
+      _queue.insert(0, message);
+      _interruptActiveTurn();
+      return;
+    }
+    _queue.add(message);
+    _next();
+  }
+
+  void _next() {
+    if (_turning || _queue.isEmpty || _closed) return;
+    final next = _queue.removeAt(0);
+    _turning = true;
+    _turnCancelled = false;
+    unawaited(
+      _handleUserMessage(next).whenComplete(() {
+        _turning = false;
+        _turnCancelled = false;
+        _next();
+      }),
+    );
+  }
+
+  void _interruptActiveTurn() {
+    if (!_turning || _turnCancelled) return;
+    _turnCancelled = true;
+    for (final MapEntry(key: reqId, value: p) in _pendingPerms.entries) {
+      if (!p.completer.isCompleted) {
+        p.completer.complete({
+          'outcome': {'outcome': 'cancelled'},
+        });
+      }
+      _emit({'type': 'control_cancel_request', 'request_id': reqId});
+    }
+    _pendingPerms.clear();
+    final sid = _acpSessionId;
+    if (sid != null) {
+      _conn.notify('session/cancel', {'sessionId': sid});
     }
   }
 
@@ -229,6 +300,25 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final requestId = message['request_id'] as String?;
     final request = (message['request'] as Map?)?.cast<String, Object?>() ?? const {};
     final subtype = request['subtype'] as String?;
+
+    // Queue management does not need the ACP session to finish booting.
+    if (subtype == 'cancel_async_message') {
+      final uuid = request['message_uuid'];
+      final index = _queue.indexWhere((m) => m['uuid'] == uuid);
+      if (index >= 0) {
+        _queue.removeAt(index);
+        _emit({
+          'type': 'command_lifecycle',
+          'command_uuid': uuid,
+          'state': 'cancelled',
+        });
+      }
+      if (requestId != null) {
+        _emitControlResponse(requestId, response: {'cancelled': index >= 0});
+      }
+      return;
+    }
+
     try {
       await _ready.future;
     } on Object catch (error) {
@@ -245,64 +335,136 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           _emitControlResponse(requestId, response: {
             'commands': _commands,
             'models': _models,
+            'current_permission_mode': _mode ?? 'default',
             'account': const <String, Object?>{},
           });
         }
       case 'interrupt':
-        if (sid != null) {
-          _conn.notify('session/cancel', {'sessionId': sid});
+        if (request['send_now'] == true) {
+          final uuid = request['message_uuid'];
+          final idx = _queue.indexWhere((m) => m['uuid'] == uuid);
+          if (idx > 0) {
+            final msg = _queue.removeAt(idx);
+            _queue.insert(0, msg);
+          }
         }
+        _interruptActiveTurn();
         if (requestId != null) _emitControlResponse(requestId);
       case 'set_model':
         final model = request['model'] as String?;
-        if (sid != null && model != null) {
-          try {
-            await _conn.request('session/set_model', {
-              'sessionId': sid,
-              'modelId': model,
-            });
-            _currentModel = model;
-          } on AcpError {
-            // Keep going.
+        if (model != null && model.isNotEmpty) {
+          _currentModel = model;
+          if (sid != null) {
+            try {
+              await _conn.request('session/set_model', {
+                'sessionId': sid,
+                'modelId': model,
+              });
+            } on AcpError {
+              // Keep going.
+            }
           }
         }
         if (requestId != null) _emitControlResponse(requestId);
       case 'set_permission_mode':
         final mode = request['mode'] as String?;
-        if (sid != null && mode != null) {
-          try {
-            await _conn.request('session/set_config_option', {
-              'sessionId': sid,
-              'configId': 'mode',
-              'value': mode,
-            });
-          } on AcpError {
-            // Keep going.
+        if (mode != null && mode.isNotEmpty) {
+          _mode = mode;
+          if (sid != null) {
+            try {
+              await _conn.request('session/set_config_option', {
+                'sessionId': sid,
+                'configId': 'mode',
+                'value': mode,
+              });
+            } on AcpError {
+              // Keep going.
+            }
           }
         }
-        if (requestId != null) _emitControlResponse(requestId);
+        if (requestId != null) {
+          _emitControlResponse(requestId, response: {'mode': _mode ?? 'default'});
+        }
+      case 'get_settings':
+        if (requestId != null) {
+          _emitControlResponse(requestId, response: {
+            'applied': {'model': _currentModel, 'effort': _effort},
+          });
+        }
       case 'get_context_usage':
         if (requestId != null) {
           _emitControlResponse(requestId, response: _contextUsage());
         }
+      case 'rename_session':
+        final title = '${request['title'] ?? ''}'.trim();
+        if (title.isEmpty) {
+          if (requestId != null) {
+            _emitControlResponse(requestId, error: 'A title is required');
+          }
+          return;
+        }
+        _store.note({'type': 'custom-title', 'customTitle': title});
+        if (requestId != null) _emitControlResponse(requestId);
+        _emit({
+          'type': 'system',
+          'subtype': 'session_title_changed',
+          'title': title,
+        });
+      case 'rewind_conversation':
+        final response = await _rewind(request);
+        if (requestId != null) {
+          _emitControlResponse(requestId, response: response);
+        }
+      case 'mcp_status':
+        if (requestId != null) {
+          _emitControlResponse(requestId, response: {'mcpServers': const []});
+        }
       case 'apply_flag_settings':
         final settings = (request['settings'] as Map?)?.cast<String, Object?>();
         final effort = settings?['effortLevel'] as String?;
-        if (sid != null && effort != null) {
-          try {
-            await _conn.request('session/set_config_option', {
-              'sessionId': sid,
-              'configId': 'thought_level',
-              'value': effort,
-            });
-          } on AcpError {
-            // Keep going.
+        if (effort != null && effort.isNotEmpty) {
+          _effort = effort;
+          if (sid != null) {
+            try {
+              await _conn.request('session/set_config_option', {
+                'sessionId': sid,
+                'configId': 'thought_level',
+                'value': effort,
+              });
+            } on AcpError {
+              // Keep going.
+            }
           }
         }
         if (requestId != null) _emitControlResponse(requestId);
       default:
         if (requestId != null) _emitControlResponse(requestId);
     }
+  }
+
+  Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
+    final target = request['target_message_uuid'] as String?;
+    if (target == null) return {'rewound': false, 'error': 'No message given'};
+    if (_turning) {
+      if (request['interrupt_if_running'] != true) {
+        return {'rewound': false, 'error': 'A turn is running'};
+      }
+      _queue.clear();
+      _interruptActiveTurn();
+      while (_turning && !_closed) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+    if (!_store.rewindTo(target)) {
+      return {'rewound': false, 'error': 'Message not found: $target'};
+    }
+    if (_syncedUuid != null &&
+        !_store.chain.any((e) => e['uuid'] == _syncedUuid)) {
+      _syncedUuid = null;
+      _acpSessionId = null;
+      _usedTokens = null;
+    }
+    return {'rewound': true};
   }
 
   void _handleControlResponse(Map<String, Object?> message) {
@@ -334,28 +496,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   }
 
   Future<void> _handleUserMessage(Map<String, Object?> message) async {
-    try {
-      await _ready.future;
-    } on Object catch (error) {
-      _emit({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': true,
-        'errors': [error.toString()],
-      });
-      return;
-    }
-
-    final sid = _acpSessionId;
-    if (sid == null) {
-      _emit({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': true,
-        'errors': ['CodeBuddy session is not initialized.'],
-      });
-      return;
-    }
+    final stopwatch = Stopwatch()..start();
+    final uuid = message['uuid'] as String? ?? newUuid();
     final msg = (message['message'] as Map?)?.cast<String, Object?>() ?? const {};
     final content = msg['content'];
 
@@ -369,10 +511,51 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       syncedUuid: _syncedUuid,
       sessionFile: sessionFile,
     );
-    _store.append({
+    final userEntry = _store.append({
       'type': 'user',
       'message': {'role': 'user', 'content': content ?? ''},
+      'uuid': uuid,
     });
+    _emit({
+      'type': 'user',
+      'message': userEntry['message'],
+      'parent_tool_use_id': null,
+      'uuid': uuid,
+      'isReplay': true,
+      'timestamp': userEntry['timestamp'],
+    });
+    _emit({
+      'type': 'command_lifecycle',
+      'command_uuid': uuid,
+      'state': 'started',
+    });
+
+    final String sid;
+    try {
+      await _ready.future;
+      sid = await _ensureAcpSession();
+    } on Object catch (error) {
+      _emit({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': true,
+        'duration_ms': stopwatch.elapsedMilliseconds,
+        'result': error.toString(),
+        'errors': [error.toString()],
+      });
+      return;
+    }
+    if (_turnCancelled || _closed) {
+      _emit({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'duration_ms': stopwatch.elapsedMilliseconds,
+        'session_id': _store.sessionId,
+        'stop_reason': 'cancelled',
+      });
+      return;
+    }
 
     final prompt = <Map<String, Object?>>[
       if (handoff != null) {'type': 'text', 'text': handoff},
@@ -413,12 +596,14 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       _closeOpenBlock();
       _syncedUuid = _store.leaf;
       final stopReason = res['stopReason'] as String?;
+      final cancelled = _turnCancelled || stopReason == 'cancelled';
       _emit({
         'type': 'result',
-        'subtype': stopReason == 'cancelled' ? 'error_during_execution' : 'success',
+        'subtype': cancelled ? 'error_during_execution' : 'success',
         'is_error': false,
+        'duration_ms': stopwatch.elapsedMilliseconds,
         'session_id': _store.sessionId,
-        'stop_reason': stopReason ?? 'end_turn',
+        'stop_reason': cancelled ? 'cancelled' : (stopReason ?? 'end_turn'),
         'usage': {
           'input_tokens': _usedTokens ?? 0,
           'output_tokens': 0,
@@ -437,16 +622,29 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     } on AcpError catch (error) {
       _closeOpenBlock();
       if (!error.closed) {
-        final rotated = _maybeRotateOnError(error.message);
-        final errText = rotated == null
-            ? error.message
-            : '${error.message}\n（当前账号额度已用尽，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'errors': [errText],
-        });
+        if (_turnCancelled) {
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': false,
+            'duration_ms': stopwatch.elapsedMilliseconds,
+            'session_id': _store.sessionId,
+            'stop_reason': 'cancelled',
+          });
+        } else {
+          final rotated = _maybeRotateOnError(error.message);
+          final errText = rotated == null
+              ? error.message
+              : '${error.message}\n（当前账号额度已用尽，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+            'duration_ms': stopwatch.elapsedMilliseconds,
+            'result': errText,
+            'errors': [errText],
+          });
+        }
       }
     }
   }
@@ -547,6 +745,20 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       }
     }
 
+    final kind = toolCall['kind'] as String?;
+    final autoApprove =
+        launch.approvesAll ||
+        _mode == 'bypassPermissions' ||
+        (_mode == 'acceptEdits' && kind == 'edit');
+    if (autoApprove) {
+      final chosen = allowAlways ?? allowOnce;
+      if (chosen != null) {
+        return {
+          'outcome': {'outcome': 'selected', 'optionId': chosen},
+        };
+      }
+    }
+
     final completer = Completer<Map<String, Object?>>();
     _pendingPerms[requestId] = (
       completer: completer,
@@ -571,6 +783,25 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   void _onAcpNotification(String method, Map<String, Object?> params) {
     if (_closed || method != 'session/update') return;
     final update = (params['update'] as Map?)?.cast<String, Object?>() ?? const {};
+    if (update['sessionUpdate'] == 'available_commands_update') {
+      if (update['availableCommands'] case final List list) {
+        _commands = [
+          for (final c in list)
+            if (c is Map && c['name'] is String)
+              {
+                'name': c['name'],
+                'description': c['description'] ?? '',
+                'argumentHint': (c['input'] as Map?)?['hint'] ?? '',
+              },
+        ];
+      }
+      return;
+    }
+    if (_acpSessionId != null &&
+        params['sessionId'] != null &&
+        params['sessionId'] != _acpSessionId) {
+      return;
+    }
     switch (update['sessionUpdate']) {
       case 'agent_thought_chunk':
         final text = (update['content'] as Map?)?['text'] as String?;
@@ -581,21 +812,92 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       case 'tool_call':
       case 'tool_call_update':
         _onToolCall(update);
-      case 'available_commands_update':
-        if (update['availableCommands'] case final List list) {
-          _commands = [
-            for (final c in list)
-              if (c is Map && c['name'] is String)
-                {
-                  'name': c['name'],
-                  'description': c['description'] ?? '',
-                  'argumentHint': (c['input'] as Map?)?['hint'] ?? '',
-                },
-          ];
+      case 'plan':
+        _onPlanUpdate(update);
+      case 'current_mode_update':
+        final modeId = (update['currentModeId'] ?? update['modeId']) as String?;
+        if (modeId != null && modeId.isNotEmpty) {
+          _mode = modeId;
+        }
+      case 'session_info_update':
+        if (update['title'] case final String rawTitle) {
+          final title = rawTitle.trim();
+          if (title.isNotEmpty && _store.title == null) {
+            _store.note({'type': 'ai-title', 'aiTitle': title});
+            _emit({
+              'type': 'system',
+              'subtype': 'session_title_changed',
+              'title': title,
+            });
+          }
         }
       case 'usage_update':
         _onUsageUpdate(update);
     }
+  }
+
+  void _onPlanUpdate(Map<String, Object?> update) {
+    final entries = update['entries'];
+    if (entries is! List || entries.isEmpty) return;
+    _closeOpenBlock();
+    final todos = <Map<String, Object?>>[
+      for (final item in entries)
+        if (item is Map)
+          {
+            'content': '${item['content'] ?? ''}',
+            'status': switch (item['status']) {
+              'in_progress' => 'in_progress',
+              'completed' => 'completed',
+              _ => 'pending',
+            },
+            'activeForm': '${item['content'] ?? ''}',
+          },
+    ];
+    if (todos.isEmpty) return;
+    final callId = 'cb_plan_${++_planSeq}';
+    final toolMessage = {
+      'id': 'msg_cb_${++_msgSeq}',
+      'role': 'assistant',
+      'model': _currentModel ?? '',
+      'content': [
+        {
+          'type': 'tool_use',
+          'id': callId,
+          'name': 'TodoWrite',
+          'input': {'todos': todos},
+        },
+      ],
+    };
+    final entry = _store.append({'type': 'assistant', 'message': toolMessage});
+    _emit({
+      'type': 'assistant',
+      'message': entry['message'],
+      'parent_tool_use_id': null,
+      'uuid': entry['uuid'],
+    });
+    final resultMessage = {
+      'role': 'user',
+      'content': [
+        {
+          'type': 'tool_result',
+          'tool_use_id': callId,
+          'content': 'Todos have been modified successfully.',
+          'is_error': false,
+        },
+      ],
+    };
+    final resultEntry = _store.append({
+      'type': 'user',
+      'message': resultMessage,
+      'toolUseResult': {'newTodos': todos},
+    });
+    _emit({
+      'type': 'user',
+      'message': resultEntry['message'],
+      'parent_tool_use_id': null,
+      'uuid': resultEntry['uuid'],
+      'tool_use_result': {'newTodos': todos},
+    });
   }
 
   void _onUsageUpdate(Map<String, Object?> update) {
@@ -768,9 +1070,15 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final status = update['status'] as String?;
 
     if (prev == null) {
-      _seenTools[callId] = {'kind': kind, 'title': rawTitle, 'input': input};
+      final msgId = 'msg_cb_${++_msgSeq}';
+      _seenTools[callId] = {
+        'msgId': msgId,
+        'kind': kind,
+        'title': rawTitle,
+        'input': input,
+      };
       final toolMessage = {
-        'id': 'msg_cb_${++_msgSeq}',
+        'id': msgId,
         'role': 'assistant',
         'model': _currentModel ?? '',
         'content': [
@@ -793,7 +1101,34 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         'uuid': entry['uuid'],
       });
     } else {
-      _seenTools[callId] = {'kind': kind, 'title': rawTitle, 'input': input};
+      final msgId = (prev['msgId'] as String?) ?? 'msg_cb_${++_msgSeq}';
+      final hadInputUpdate =
+          update['rawInput'] != null || update['locations'] != null;
+      _seenTools[callId] = {
+        'msgId': msgId,
+        'kind': kind,
+        'title': rawTitle,
+        'input': input,
+      };
+      if (hadInputUpdate && !_completedTools.contains(callId)) {
+        _emit({
+          'type': 'assistant',
+          'message': {
+            'id': msgId,
+            'role': 'assistant',
+            'model': _currentModel ?? '',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': callId,
+                'name': toolName,
+                'input': input,
+              },
+            ],
+          },
+          'parent_tool_use_id': null,
+        });
+      }
     }
     if ((status == 'completed' || status == 'failed') &&
         _completedTools.add(callId)) {

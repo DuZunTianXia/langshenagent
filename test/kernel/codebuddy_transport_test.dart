@@ -290,4 +290,277 @@ void main() {
     expect(promptTexts, contains('我可以帮你写代码'));
     expect(promptTexts, contains('继续刚才的'));
   });
+
+  test('CodeBuddyTransport serializes queued messages, supports cancel_async_message and interrupt send_now', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final promptTexts = <String>[];
+    final promptResponders = <Object?, void Function(String stopReason)>{};
+    var cancelledCount = 0;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-q-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        final prompt = ((msg['params'] as Map)['prompt'] as List)
+            .whereType<Map>()
+            .map((b) => b['text'] ?? '')
+            .join();
+        promptTexts.add(prompt);
+        promptResponders[id] = (reason) => acp.respond(id, {'stopReason': reason});
+      } else if (method == 'session/cancel') {
+        cancelledCount++;
+        // Finish the currently pending prompt as cancelled.
+        if (promptResponders.isNotEmpty) {
+          final key = promptResponders.keys.first;
+          promptResponders.remove(key)!('cancelled');
+        }
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Advertises interrupt_send_now_v1 capability.
+    final init = events.firstWhere(
+      (e) => e['type'] == 'system' && e['subtype'] == 'init',
+    );
+    expect(init['capabilities'], contains('interrupt_send_now_v1'));
+
+    // Send 3 messages while the first turn is still running.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'first'},
+    });
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'message': {'role': 'user', 'content': 'second'},
+    });
+    transport.write({
+      'type': 'user',
+      'uuid': 'u3',
+      'message': {'role': 'user', 'content': 'third'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Only the first turn should have been sent to ACP; u2 and u3 remain queued.
+    expect(promptTexts, ['first']);
+    expect(
+      events.where(
+        (e) =>
+            e['type'] == 'command_lifecycle' &&
+            e['command_uuid'] == 'u1' &&
+            e['state'] == 'started',
+      ),
+      hasLength(1),
+    );
+
+    // Cancel (edit/delete) u2 from the queue.
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'cancel-u2',
+      'request': {'subtype': 'cancel_async_message', 'message_uuid': 'u2'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final cancelResp = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_response' &&
+          (e['response'] as Map)['request_id'] == 'cancel-u2',
+    );
+    expect(((cancelResp['response'] as Map)['response'] as Map)['cancelled'], isTrue);
+    expect(
+      events.where(
+        (e) =>
+            e['type'] == 'command_lifecycle' &&
+            e['command_uuid'] == 'u2' &&
+            e['state'] == 'cancelled',
+      ),
+      hasLength(1),
+    );
+
+    // Immediately interrupt active turn u1 and send u3 now.
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'int-u3',
+      'request': {
+        'subtype': 'interrupt',
+        'send_now': true,
+        'message_uuid': 'u3',
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(cancelledCount, 1);
+    expect(promptTexts, ['first', 'third']);
+    expect(
+      events.where(
+        (e) =>
+            e['type'] == 'command_lifecycle' &&
+            e['command_uuid'] == 'u3' &&
+            e['state'] == 'started',
+      ),
+      hasLength(1),
+    );
+
+    // Finish u3.
+    if (promptResponders.isNotEmpty) {
+      promptResponders.remove(promptResponders.keys.first)!('end_turn');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport handles rewind_conversation, rename_session, get_settings, and plan updates', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    var sessionCounter = 0;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        sessionCounter++;
+        acp.respond(id, {'sessionId': 'cb-rw-$sessionCounter'});
+      } else if (method == 'session/set_model' ||
+          method == 'session/set_config_option') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        acp.notify('session/update', {
+          'sessionId': 'cb-rw-$sessionCounter',
+          'update': {
+            'sessionUpdate': 'plan',
+            'entries': [
+              {'content': 'Step 1', 'status': 'in_progress'},
+            ],
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-rw-$sessionCounter',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Reply $sessionCounter'},
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final store = SessionStore(sessionId: 'sess-rw-1', cwd: '/tmp/proj');
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+      sessionStore: store,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Turn 1 & Turn 2
+    transport.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'Turn 1'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'message': {'role': 'user', 'content': 'Turn 2'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    // Verify user replay, TodoWrite plan, and duration_ms in result.
+    expect(
+      events.any(
+        (e) =>
+            e['type'] == 'user' && e['uuid'] == 'u1' && e['isReplay'] == true,
+      ),
+      isTrue,
+    );
+    expect(
+      events.any((e) {
+        if (e['type'] != 'assistant') return false;
+        final content = (e['message'] as Map)['content'] as List;
+        return content.any((b) => b is Map && b['name'] == 'TodoWrite');
+      }),
+      isTrue,
+    );
+    final results = events.where((e) => e['type'] == 'result').toList();
+    expect(results.first['duration_ms'], isA<int>());
+
+    // Rename session
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'ren-1',
+      'request': {'subtype': 'rename_session', 'title': 'My CodeBuddy Chat'},
+    });
+    // Get settings
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'set-1',
+      'request': {'subtype': 'get_settings'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(
+      events.any(
+        (e) =>
+            e['type'] == 'system' &&
+            e['subtype'] == 'session_title_changed' &&
+            e['title'] == 'My CodeBuddy Chat',
+      ),
+      isTrue,
+    );
+    final setResp = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_response' &&
+          (e['response'] as Map)['request_id'] == 'set-1',
+    );
+    final applied =
+        ((setResp['response'] as Map)['response'] as Map)['applied'] as Map;
+    expect(applied['model'], 'glm-5.3-flash');
+
+    // Rewind to u1 (drops Turn 2) and send a new message -> creates fresh ACP session.
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'rw-1',
+      'request': {
+        'subtype': 'rewind_conversation',
+        'target_message_uuid': 'u1',
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final rwResp = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_response' &&
+          (e['response'] as Map)['request_id'] == 'rw-1',
+    );
+    expect(((rwResp['response'] as Map)['response'] as Map)['rewound'], isTrue);
+    expect(sessionCounter, 1);
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u3',
+      'message': {'role': 'user', 'content': 'Edited Turn 2'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(sessionCounter, 2);
+
+    await sub.cancel();
+    transport.close();
+  });
 }

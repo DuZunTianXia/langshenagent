@@ -110,9 +110,13 @@ class ModelProviders extends ChangeNotifier {
   ModelProvider? provider(String? id) =>
       providers.where((provider) => provider.id == id).firstOrNull;
 
-  /// Whether [ref] is a model of an Antigravity CLI upstream.
-  bool _onAgy(String? ref) =>
-      provider(parseModelRef(ref)?.provider)?.protocol == ProviderProtocol.agy;
+  /// Whether [ref] is a model of an ACP CLI upstream (Antigravity or CodeBuddy),
+  /// which is not an HTTP API and cannot be called as an auxiliary Haiku job.
+  bool _onAcpCli(String? ref) {
+    final protocol = provider(parseModelRef(ref)?.provider)?.protocol;
+    return protocol == ProviderProtocol.agy ||
+        protocol == ProviderProtocol.codebuddy;
+  }
 
   /// Qualified names the CLI can use through the local model proxy.
   /// Antigravity is only supported by BaoCode's own core; the Antigravity
@@ -212,7 +216,7 @@ class ModelProviders extends ChangeNotifier {
       switch (auxiliaryModel) {
         builtinProviderId when builtinAvailable => (model: null, exact: true),
         null || builtinProviderId => (
-          model: _onAgy(model) ? null : model,
+          model: _onAcpCli(model) ? null : model,
           exact: false,
         ),
         final String picked => (model: picked, exact: true),
