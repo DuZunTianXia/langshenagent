@@ -1,7 +1,7 @@
 {
-  "version": "1.0.41",
-  "build": 42,
-  "apk": "/mobile-v1.0.41/langshenagent-1.0.41.apk",
-  "size": 107739120,
-  "notes": "LangshenAgent 1.0.41"
+  "version": "1.0.42",
+  "build": 43,
+  "apk": "/mobile-v1.0.42/langshenagent-1.0.42.apk",
+  "size": 112757251,
+  "notes": "同步 CodeBuddy 官方图标、两级联动渠道/模型选择器及远程安装 CodeBuddy CLI 按钮"
 }
