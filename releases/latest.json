@@ -1,34 +1,45 @@
 {
-  "version": "2.0.12+45",
-  "pubDate": "2026-12-01T23:31:17.085985Z",
+  "version": "2.0.13+46",
+  "pubDate": "2026-12-02T14:57:29.288834Z",
   "notes": {
-    "en": "### Managed CodeBuddy CLI & Two-Level Model Picker\n- **Two-level channel & model picker**: Split the desktop chat model picker into linked Channel and Model pills that remember your last model per channel and auto-open the channel's model list.\n- **Official CodeBuddy icon**: Added the official CodeBuddy logo across the model picker, kernel switch cards, and Settings navigation.\n- **App-managed CodeBuddy CLI**: Manage `@tencent-ai/codebuddy-code` in `<dataDir>/codebuddy/cli` (matching Antigravity) with a one-click Install / Update CLI button in Settings, and pass the login-shell `PATH` so `codebuddy` finds `node` reliably on macOS.",
-    "zh": "### CodeBuddy 托管 CLI 与两级联动模型选择\n- **两级联动模型选择器**：桌面端聊天界面改为「渠道 + 模型」两级联动，切换渠道后自动记忆上次模型并展开对应模型列表。\n- **CodeBuddy 官方图标**：聊天选择器、内核切换卡片及设置侧边栏全面换用 CodeBuddy 官方图标。\n- **CodeBuddy 应用内托管 CLI**：与 Antigravity 一致，将 CodeBuddy CLI 托管安装到 `<dataDir>/codebuddy/cli`，并在设置页提供一键「安装 / 更新 CLI」按钮；同时修复 macOS 桌面端启动 `codebuddy` 时找不到 `node`（`env: node: No such file or directory`）的问题。"
+    "en": "### CodeBuddy Transport & Queue Parity\n- **Fix streaming status & turn queue**: Added serialized turn queuing and `command_lifecycle` events so the composer accurately shows active/working status while CodeBuddy is running.\n- **Queued message editing, cancelling & send-now**: Implemented `cancel_async_message` and `interrupt_send_now_v1` so queued messages can be edited, deleted, reordered, or sent immediately by interrupting the active turn.\n- **Message rewind, session rename & plan updates**: Added `rewind_conversation`, `rename_session`, `plan` (`TodoWrite`), incremental `tool_call_update` input updates, and accurate `duration_ms` turn timing.\n- **Permissions & auxiliary model fallback**: Auto-approve matching tool requests in `bypassPermissions` / `acceptEdits` modes, and exclude CodeBuddy ACP from HTTP auxiliary model calls.",
+    "zh": "### CodeBuddy 交互与协议全面完善\n- **修复运行状态与消息队列**：补齐 `CodeBuddyTransport` 串行队列与 `command_lifecycle` 状态上报，解决 CodeBuddy 工作时输入框显示停止状态的问题。\n- **队列消息编辑 / 取消 / 立即中断发送**：完整支持 `cancel_async_message` 与 `interrupt_send_now_v1`，支持对排队消息进行编辑、删除、重排和立即中断当前任务并发送。\n- **编辑历史消息与会话管理**：新增 `rewind_conversation`（编辑重发历史消息）、`rename_session`（会话重命名）、`plan`（TodoWrite 计划列表）、`tool_call_update` 参数增量刷新及单轮真实耗时统计。\n- **权限模式与辅助模型修复**：在「完全访问」和「自动接受编辑」模式下自动放行对应权限请求；修复 CodeBuddy 对话中辅助小任务自动回退问题。"
   },
   "platforms": {
+    "windows-x64": {
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-setup.exe?sha256=00a7d47684fc3e43",
+      "size": 27633553,
+      "sha256": "00a7d47684fc3e43e8ca98dd925e401efb2f8a8d87961f4c6ff3e594203a8da8",
+      "signature": "poNjQkJsoCx/arQIptMALhq99SqpoO8cf2m2XoM/tYHDECBo3bIdwpeCC4GKjM7CIfxOlTmBxVjKD9ztwtsBBg=="
+    },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.12/LangshenAgent-2.0.12-mac-arm64.zip?sha256=3b65d01671e684df",
-      "size": 32316669,
-      "sha256": "3b65d01671e684dfa0f2d7bafec5a1bf66329bea4a3ad0ad7a30c39e2a7c82a2",
-      "signature": "jGUQ9UFW/P9IfjU46ZSg+fo4Dl1TTxAu5E1feJgakv3owFc9unjvShSO/P0tMYdFpYsmJg9whdukekXNkeODDw=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-mac-arm64.zip?sha256=1985ecb00591fd79",
+      "size": 32313061,
+      "sha256": "1985ecb00591fd79aa0e018e175da85ac991c5e593695d40a8ad00b6bfa5ed23",
+      "signature": "vVBklXogIhJLjg5AUxSFvDaXh4XttLpfd+q5K/u5TjMM2zGnBNhkXXAQWpaC/H9/bgjHo2+0tRIVgpW+t7eKBA=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.12/LangshenAgent-2.0.12-mac-x64.zip?sha256=c5584f83e57cac96",
-      "size": 34019136,
-      "sha256": "c5584f83e57cac964eb93d8830ee86e893e8919f01a1934499f3035f738eb8bc",
-      "signature": "ZdYdRm8uyA9omBZp5vZx5LM2gyZfBt/TeeWMZct4a7AuDY6HqKBG1y6O2PlqVHF2/5qPAmwnX526exJa6vKhAA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-mac-x64.zip?sha256=3ce43129f9ff8b7c",
+      "size": 34025857,
+      "sha256": "3ce43129f9ff8b7c4e2a89731df6dac03bedec0f58f479ffdf761248563828a8",
+      "signature": "q+TWnR7OsO5l7Ef7FMJyM8K8kTfG3DJvB3ERk/WmkMiprIAOdtLVc8Fqk9b7addAimA/ra5DShMO4s8yZoDaCA=="
     }
   },
   "downloads": {
+    "windows": {
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-setup.exe?sha256=00a7d47684fc3e43",
+      "size": 27633553,
+      "sha256": "00a7d47684fc3e43e8ca98dd925e401efb2f8a8d87961f4c6ff3e594203a8da8"
+    },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.12/LangshenAgent-2.0.12-arm64.dmg?sha256=5f21a6954f6a37e9",
-      "size": 22884406,
-      "sha256": "5f21a6954f6a37e923ccb7460713d4cf357efd172388788e6e78b489edc65872"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-arm64.dmg?sha256=37d6f0ba8a520a2c",
+      "size": 22874625,
+      "sha256": "37d6f0ba8a520a2cf0ccd89e0b8225515db9ed7cb4f48164e85118aba293e075"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.12/LangshenAgent-2.0.12-x64.dmg?sha256=f07ed894a2483065",
-      "size": 25536357,
-      "sha256": "f07ed894a248306513771deeca147b4b998cb2c419cfea98319c0a7a589c49a0"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-x64.dmg?sha256=9aee1b8059156233",
+      "size": 25555288,
+      "sha256": "9aee1b805915623327368d5a38ab83af5f449eed860745b4693d6e9828a86121"
     }
   }
 }
