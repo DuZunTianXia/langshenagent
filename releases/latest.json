@@ -1,45 +1,45 @@
 {
-  "version": "2.0.13+46",
-  "pubDate": "2026-12-02T14:57:29.288834Z",
+  "version": "2.0.14+47",
+  "pubDate": "2026-12-02T15:31:28.686545Z",
   "notes": {
-    "en": "### CodeBuddy Transport & Queue Parity\n- **Fix streaming status & turn queue**: Added serialized turn queuing and `command_lifecycle` events so the composer accurately shows active/working status while CodeBuddy is running.\n- **Queued message editing, cancelling & send-now**: Implemented `cancel_async_message` and `interrupt_send_now_v1` so queued messages can be edited, deleted, reordered, or sent immediately by interrupting the active turn.\n- **Message rewind, session rename & plan updates**: Added `rewind_conversation`, `rename_session`, `plan` (`TodoWrite`), incremental `tool_call_update` input updates, and accurate `duration_ms` turn timing.\n- **Permissions & auxiliary model fallback**: Auto-approve matching tool requests in `bypassPermissions` / `acceptEdits` modes, and exclude CodeBuddy ACP from HTTP auxiliary model calls.",
-    "zh": "### CodeBuddy 交互与协议全面完善\n- **修复运行状态与消息队列**：补齐 `CodeBuddyTransport` 串行队列与 `command_lifecycle` 状态上报，解决 CodeBuddy 工作时输入框显示停止状态的问题。\n- **队列消息编辑 / 取消 / 立即中断发送**：完整支持 `cancel_async_message` 与 `interrupt_send_now_v1`，支持对排队消息进行编辑、删除、重排和立即中断当前任务并发送。\n- **编辑历史消息与会话管理**：新增 `rewind_conversation`（编辑重发历史消息）、`rename_session`（会话重命名）、`plan`（TodoWrite 计划列表）、`tool_call_update` 参数增量刷新及单轮真实耗时统计。\n- **权限模式与辅助模型修复**：在「完全访问」和「自动接受编辑」模式下自动放行对应权限请求；修复 CodeBuddy 对话中辅助小任务自动回退问题。"
+    "en": "### Fix CodeBuddy Interrupt-and-Send Race\n- **Interrupt-and-send reliability**: Handle `interrupt` synchronously before awaiting boot readiness in `CodeBuddyTransport` and guard `_activeUuid`, fixing a race where the newly started message was cancelled right after interrupting the previous turn.\n- **Mobile remote CLI install bridge**: Added `installCli` support in `WorkspaceBridge` for triggering managed CodeBuddy CLI installation from the mobile app.",
+    "zh": "### 修复 CodeBuddy 打断并立即发送竞态问题\n- **打断发送自动继续**：修复 `CodeBuddyTransport` 中 `interrupt` 经微任务延迟导致误取消刚启动的新消息的问题，现在打断当前任务后会立即自动发送新消息并正常响应。\n- **同步移动端远程安装 CLI 桥接**：桌面端 `WorkspaceBridge` 新增 `installCli` 动作，支持手机端远程触发安装/更新 CodeBuddy 托管 CLI。"
   },
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-setup.exe?sha256=00a7d47684fc3e43",
-      "size": 27633553,
-      "sha256": "00a7d47684fc3e43e8ca98dd925e401efb2f8a8d87961f4c6ff3e594203a8da8",
-      "signature": "poNjQkJsoCx/arQIptMALhq99SqpoO8cf2m2XoM/tYHDECBo3bIdwpeCC4GKjM7CIfxOlTmBxVjKD9ztwtsBBg=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-setup.exe?sha256=d14fd73ee9e6839d",
+      "size": 27639102,
+      "sha256": "d14fd73ee9e6839d66f0e1be7ca98576eacf7b7bee669810fcddc0d15221af2a",
+      "signature": "351KEPhD25fCUyD+GYtrQW9OlV21d1KAcYQItIXNb2bIUuYG3I/hwib90MK63PYdJDM9QWvSPh8h2ZWAnvADBw=="
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-mac-arm64.zip?sha256=1985ecb00591fd79",
-      "size": 32313061,
-      "sha256": "1985ecb00591fd79aa0e018e175da85ac991c5e593695d40a8ad00b6bfa5ed23",
-      "signature": "vVBklXogIhJLjg5AUxSFvDaXh4XttLpfd+q5K/u5TjMM2zGnBNhkXXAQWpaC/H9/bgjHo2+0tRIVgpW+t7eKBA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-mac-arm64.zip?sha256=62bc90243a0416b4",
+      "size": 32322811,
+      "sha256": "62bc90243a0416b4d8ea54e5b2168401ca78dcc7b78001d8a66c9fef739891f3",
+      "signature": "7UtnwFmsX4NIr7WEVW61sIVHfIn/CZL/TI1yxXN4Yj7Vei2YKqJuYbGAR0IR2fjIZ8vwMNM9NSKiAGlqY8YOAQ=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-mac-x64.zip?sha256=3ce43129f9ff8b7c",
-      "size": 34025857,
-      "sha256": "3ce43129f9ff8b7c4e2a89731df6dac03bedec0f58f479ffdf761248563828a8",
-      "signature": "q+TWnR7OsO5l7Ef7FMJyM8K8kTfG3DJvB3ERk/WmkMiprIAOdtLVc8Fqk9b7addAimA/ra5DShMO4s8yZoDaCA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-mac-x64.zip?sha256=ccce70dfb20d8533",
+      "size": 34020717,
+      "sha256": "ccce70dfb20d8533b9f509f0489a7b0a28fda29bc59a9fcbffa5c3a1b1459bef",
+      "signature": "THjp12GDxxfjJS5EDuCpFx9xORrBJ2VBXfRWV3NZc8JABiBFDRh9GQoGk9kxa/+GDQ/TpeWbbgwT+En/U70iAA=="
     }
   },
   "downloads": {
     "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-setup.exe?sha256=00a7d47684fc3e43",
-      "size": 27633553,
-      "sha256": "00a7d47684fc3e43e8ca98dd925e401efb2f8a8d87961f4c6ff3e594203a8da8"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-setup.exe?sha256=d14fd73ee9e6839d",
+      "size": 27639102,
+      "sha256": "d14fd73ee9e6839d66f0e1be7ca98576eacf7b7bee669810fcddc0d15221af2a"
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-arm64.dmg?sha256=37d6f0ba8a520a2c",
-      "size": 22874625,
-      "sha256": "37d6f0ba8a520a2cf0ccd89e0b8225515db9ed7cb4f48164e85118aba293e075"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-arm64.dmg?sha256=937b44abf074f1be",
+      "size": 22889829,
+      "sha256": "937b44abf074f1be26d55814625250bf5a600461aeb5fdaef51bcd23e1c08481"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.13/LangshenAgent-2.0.13-x64.dmg?sha256=9aee1b8059156233",
-      "size": 25555288,
-      "sha256": "9aee1b805915623327368d5a38ab83af5f449eed860745b4693d6e9828a86121"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-x64.dmg?sha256=498a88b9f882f5c3",
+      "size": 25543076,
+      "sha256": "498a88b9f882f5c3eca86b7c0dfa8b99d5358c7318ffa9de200eaf9cdb0981f7"
     }
   }
 }
