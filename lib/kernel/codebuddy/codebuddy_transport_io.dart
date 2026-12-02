@@ -105,6 +105,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   final List<Map<String, Object?>> _queue = [];
   bool _turning = false;
   bool _turnCancelled = false;
+  String? _activeUuid;
   String? _acpSessionId;
   String? _syncedUuid;
   String? _currentModel;
@@ -269,10 +270,12 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final next = _queue.removeAt(0);
     _turning = true;
     _turnCancelled = false;
+    _activeUuid = next['uuid'] as String?;
     unawaited(
       _handleUserMessage(next).whenComplete(() {
         _turning = false;
         _turnCancelled = false;
+        _activeUuid = null;
         _next();
       }),
     );
@@ -301,7 +304,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final request = (message['request'] as Map?)?.cast<String, Object?>() ?? const {};
     final subtype = request['subtype'] as String?;
 
-    // Queue management does not need the ACP session to finish booting.
+    // Queue management and interrupts must run synchronously before any
+    // `await _ready.future` yield, otherwise a queued turn can start in the
+    // microtask gap and get hit by an interrupt meant for the previous turn.
     if (subtype == 'cancel_async_message') {
       final uuid = request['message_uuid'];
       final index = _queue.indexWhere((m) => m['uuid'] == uuid);
@@ -316,6 +321,23 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       if (requestId != null) {
         _emitControlResponse(requestId, response: {'cancelled': index >= 0});
       }
+      return;
+    }
+    if (subtype == 'interrupt') {
+      if (request['send_now'] == true) {
+        final uuid = request['message_uuid'];
+        if (uuid != null && _activeUuid == uuid) {
+          if (requestId != null) _emitControlResponse(requestId);
+          return;
+        }
+        final idx = _queue.indexWhere((m) => m['uuid'] == uuid);
+        if (idx > 0) {
+          final msg = _queue.removeAt(idx);
+          _queue.insert(0, msg);
+        }
+      }
+      _interruptActiveTurn();
+      if (requestId != null) _emitControlResponse(requestId);
       return;
     }
 
@@ -339,17 +361,6 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
             'account': const <String, Object?>{},
           });
         }
-      case 'interrupt':
-        if (request['send_now'] == true) {
-          final uuid = request['message_uuid'];
-          final idx = _queue.indexWhere((m) => m['uuid'] == uuid);
-          if (idx > 0) {
-            final msg = _queue.removeAt(idx);
-            _queue.insert(0, msg);
-          }
-        }
-        _interruptActiveTurn();
-        if (requestId != null) _emitControlResponse(requestId);
       case 'set_model':
         final model = request['model'] as String?;
         if (model != null && model.isNotEmpty) {

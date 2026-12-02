@@ -563,4 +563,81 @@ void main() {
     await sub.cancel();
     transport.close();
   });
+
+  test('CodeBuddyTransport priority=now followed immediately by interrupt does not cancel the new turn', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final promptTexts = <String>[];
+    final promptResponders = <Object?, void Function(String stopReason)>{};
+    var cancelledCount = 0;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-race-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        final prompt = ((msg['params'] as Map)['prompt'] as List)
+            .whereType<Map>()
+            .map((b) => b['text'] ?? '')
+            .join();
+        promptTexts.add(prompt);
+        promptResponders[id] = (reason) => acp.respond(id, {'stopReason': reason});
+      } else if (method == 'session/cancel') {
+        cancelledCount++;
+        if (promptResponders.isNotEmpty) {
+          final key = promptResponders.keys.first;
+          promptResponders.remove(key)!('cancelled');
+        }
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': '查看本项目'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Exact sequence from ClaudeCodeKernel._write(turn.now=true) + cancel():
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'priority': 'now',
+      'message': {'role': 'user', 'content': '你是什么模型'},
+    });
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'int-after-now',
+      'request': {'subtype': 'interrupt'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    // Only u1 was cancelled; u2 is now active and waiting for its reply.
+    expect(cancelledCount, 1);
+    expect(promptTexts, ['查看本项目', '你是什么模型']);
+    expect(promptResponders.length, 1);
+
+    // Complete u2 normally.
+    promptResponders.remove(promptResponders.keys.first)!('end_turn');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final results = events.where((e) => e['type'] == 'result').toList();
+    expect(results.length, 2);
+    expect(results[0]['stop_reason'], 'cancelled');
+    expect(results[1]['stop_reason'], 'end_turn');
+
+    await sub.cancel();
+    transport.close();
+  });
 }
