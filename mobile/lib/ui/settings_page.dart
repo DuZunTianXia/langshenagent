@@ -325,7 +325,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const BDivider(),
                 BCell(
-                  icon: Icons.code_rounded,
+                  iconWidget: Image.asset(
+                    'assets/provider_logos/codebuddy.png',
+                    width: 20,
+                    height: 20,
+                  ),
                   title: 'CodeBuddy 多账号',
                   subtitle: '多账号切换、中文积分额度、OAuth 授权与 JSON 导入',
                   onTap: () => Navigator.of(context).push(

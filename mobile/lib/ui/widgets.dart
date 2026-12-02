@@ -459,6 +459,7 @@ class BCell extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.icon,
+    this.iconWidget,
     this.iconColor,
     this.trailing,
     this.titleColor,
@@ -469,6 +470,7 @@ class BCell extends StatelessWidget {
   final String title;
   final String? subtitle;
   final IconData? icon;
+  final Widget? iconWidget;
   final Color? iconColor;
   final Color? titleColor;
   final Widget? trailing;
@@ -482,15 +484,18 @@ class BCell extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
         children: [
-          if (icon != null) ...[
+          if (iconWidget != null || icon != null) ...[
             Container(
               width: 34,
               height: 34,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: (iconColor ?? AppColors.accent).withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(9),
               ),
-              child: Icon(icon, size: 19, color: iconColor ?? AppColors.accent),
+              child:
+                  iconWidget ??
+                  Icon(icon, size: 19, color: iconColor ?? AppColors.accent),
             ),
             const SizedBox(width: 12),
           ],

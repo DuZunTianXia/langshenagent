@@ -808,6 +808,7 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
 
   void _showModelsConfigSheet() {
     var refreshing = false;
+    var installing = false;
     unawaited(
       showModalBottomSheet<void>(
         context: context,
@@ -831,7 +832,43 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
                         ),
                         const Spacer(),
                         TextButton.icon(
-                          onPressed: refreshing
+                          onPressed: installing || refreshing
+                              ? null
+                              : () async {
+                                  setSheetState(() => installing = true);
+                                  try {
+                                    final res = await widget.link.codebuddy({
+                                      'action': 'installCli',
+                                    });
+                                    if (res['state'] case final Map state) {
+                                      setState(
+                                        () => _applyState(
+                                          state.cast<String, Object?>(),
+                                        ),
+                                      );
+                                    }
+                                    final msg = res['message'] as String?;
+                                    if (msg != null &&
+                                        msg.isNotEmpty &&
+                                        mounted) {
+                                      showBToast(context, msg);
+                                    }
+                                    if (sheetCtx.mounted) setSheetState(() {});
+                                  } on Object catch (e) {
+                                    if (mounted) {
+                                      showBToast(context, '安装 CLI 失败：$e');
+                                    }
+                                  } finally {
+                                    if (sheetCtx.mounted) {
+                                      setSheetState(() => installing = false);
+                                    }
+                                  }
+                                },
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: Text(installing ? '安装中…' : '安装 CLI'),
+                        ),
+                        TextButton.icon(
+                          onPressed: refreshing || installing
                               ? null
                               : () async {
                                   setSheetState(() => refreshing = true);

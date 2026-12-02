@@ -137,7 +137,11 @@ class KernelSwitchRow extends StatelessWidget {
       );
     }
     if (id == 'codebuddy-acp' || id == 'codebuddy') {
-      return Icon(Icons.code_rounded, size: 14, color: AppColors.textMuted);
+      return Image.asset(
+        'assets/provider_logos/codebuddy.png',
+        width: 14,
+        height: 14,
+      );
     }
     return Icon(Icons.auto_awesome_outlined, size: 14, color: AppColors.textMuted);
   }

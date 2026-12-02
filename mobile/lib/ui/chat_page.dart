@@ -3583,6 +3583,41 @@ class _StatusLine extends StatelessWidget {
       final label = _selectedLabel(choice);
       if (label == null || label.isEmpty) continue;
       if (choice.kind == 'effort' || choice.kind == 'context') continue;
+      if (choice.kind == 'model' && _channelsOf(choice).isNotEmpty) {
+        final channels = _channelsOf(choice);
+        final selectedChannel = _selectedChannelOf(choice, channels);
+        if (children.isNotEmpty) children.add(const SizedBox(width: 8));
+        children.add(
+          _StatusChip(
+            icon: Codicons.globe,
+            iconWidget: _channelIconWidget(
+              selectedChannel.id,
+              selectedChannel.label,
+              size: 14,
+            ),
+            label: selectedChannel.label,
+            onTap: () =>
+                _pickChannel(context, choice, channels, selectedChannel.id),
+          ),
+        );
+        children.add(const SizedBox(width: 8));
+        children.add(
+          _StatusChip(
+            icon: Codicons.hubot,
+            label: label,
+            onTap: () => _pickModelInChannel(
+              context,
+              choice,
+              selectedChannel.id,
+              selectedChannel.label,
+            ),
+            onMenuTap: _modelSubChoices.isNotEmpty
+                ? () => _modelSettings(context)
+                : null,
+          ),
+        );
+        continue;
+      }
       if (children.isNotEmpty) children.add(const SizedBox(width: 8));
       children.add(
         _StatusChip(
@@ -3800,6 +3835,128 @@ class _StatusLine extends StatelessWidget {
     }
   }
 
+  static List<({String id, String label})> _channelsOf(LinkChoice choice) {
+    final channels = <({String id, String label})>[];
+    final seen = <String>{};
+    for (final option in choice.options) {
+      final gid = option.group;
+      if (gid == null || gid.isEmpty) continue;
+      if (seen.add(gid)) {
+        channels.add((id: gid, label: option.groupLabel ?? gid));
+      }
+    }
+    return channels;
+  }
+
+  static ({String id, String label}) _selectedChannelOf(
+    LinkChoice choice,
+    List<({String id, String label})> channels,
+  ) {
+    for (final option in choice.options) {
+      if (option.id == choice.selected && option.group != null) {
+        return channels.firstWhere(
+          (c) => c.id == option.group,
+          orElse: () => channels.first,
+        );
+      }
+    }
+    return channels.first;
+  }
+
+  static Widget? _channelIconWidget(
+    String id,
+    String label, {
+    double size = 14,
+  }) {
+    final lower = '$id $label'.toLowerCase();
+    if (lower.contains('codebuddy')) {
+      return Image.asset(
+        'assets/provider_logos/codebuddy.png',
+        width: size,
+        height: size,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _pickChannel(
+    BuildContext context,
+    LinkChoice choice,
+    List<({String id, String label})> channels,
+    String currentChannelId,
+  ) async {
+    final labelById = {for (final c in channels) c.id: c.label};
+    final picked = await showBChoicePicker(
+      context,
+      title: '渠道',
+      options: [
+        for (final c in channels) LinkOption(id: c.id, label: c.label),
+      ],
+      selected: currentChannelId,
+      iconOf: (id) =>
+          _channelIconWidget(id, labelById[id] ?? id, size: 20),
+    );
+    if (picked == null || !context.mounted) return;
+    if (picked.id == currentChannelId) return;
+    final targetModels = [
+      for (final option in choice.options)
+        if (option.group == picked.id) option,
+    ];
+    if (targetModels.isEmpty) return;
+    try {
+      await link.choose(feed.session, 'model', targetModels.first.id);
+    } on Object catch (failure) {
+      if (context.mounted) showBToast(context, '$failure');
+      return;
+    }
+    if (!context.mounted) return;
+    await _pickModelInChannel(
+      context,
+      LinkChoice(
+        kind: choice.kind,
+        selected: targetModels.first.id,
+        options: choice.options,
+      ),
+      picked.id,
+      picked.label,
+    );
+  }
+
+  Future<void> _pickModelInChannel(
+    BuildContext context,
+    LinkChoice choice,
+    String channelId,
+    String channelLabel,
+  ) async {
+    final filtered = [
+      for (final option in choice.options)
+        if (option.group == channelId)
+          LinkOption(
+            id: option.id,
+            label: option.label,
+            description: _localizeDescription(option.description),
+            caution: option.caution,
+          ),
+    ];
+    final picked = await showBChoicePicker(
+      context,
+      title: channelLabel,
+      options: filtered,
+      selected: choice.selected,
+      iconOf: (id) => _modelIcon(id),
+      labelOf: (label) => _localize(choice, label),
+    );
+    if (picked != null && context.mounted) {
+      try {
+        await link.choose(feed.session, choice.kind, picked.id);
+      } on Object catch (failure) {
+        if (context.mounted) {
+          showBToast(context, '$failure');
+        }
+      }
+    }
+  }
+
   Future<void> _pick(BuildContext context, LinkChoice choice) async {
     String? initialGroup;
     if (choice.kind == 'model') {
@@ -3846,6 +4003,7 @@ class _StatusLine extends StatelessWidget {
 class _StatusChip extends StatelessWidget {
   const _StatusChip({
     required this.icon,
+    this.iconWidget,
     required this.label,
     this.accent = false,
     this.onTap,
@@ -3853,6 +4011,7 @@ class _StatusChip extends StatelessWidget {
   });
 
   final IconData icon;
+  final Widget? iconWidget;
   final String label;
   final bool accent;
   final VoidCallback? onTap;
@@ -3884,7 +4043,7 @@ class _StatusChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: color),
+            iconWidget ?? Icon(icon, size: 14, color: color),
             const SizedBox(width: 6),
             Text(
               label,

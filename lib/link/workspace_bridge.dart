@@ -2603,6 +2603,47 @@ class WorkspaceBridge {
         final p = await ensureProvider();
         await providers.save(p.copyWith(enabled: params['enabled'] == true));
         return {'ok': true, 'state': serializeState()};
+      case 'installCli':
+        final installed = await installCodeBuddyCli();
+        if (!installed.ok) {
+          return {
+            'ok': false,
+            'message': installed.message,
+            'state': serializeState(),
+          };
+        }
+        try {
+          final probed = await probeCodeBuddyCli();
+          if (probed.models.isNotEmpty) {
+            store.setModels(probed.models);
+            final p = await ensureProvider();
+            final byId = {for (final m in p.models) m.id: m};
+            final merged = <ProviderModel>[
+              for (final m in probed.models)
+                (byId[m.id] ??
+                        ProviderModel(
+                          id: m.id,
+                          label: m.name,
+                          enabled: true,
+                          images: true,
+                        ))
+                    .copyWith(label: () => m.name),
+            ];
+            await providers.save(p.copyWith(models: merged));
+          }
+          return {
+            'ok': true,
+            'message': installed.message,
+            'version': ?probed.version,
+            'state': serializeState(),
+          };
+        } on Object {
+          return {
+            'ok': true,
+            'message': installed.message,
+            'state': serializeState(),
+          };
+        }
       case 'refreshModels':
         final res = await probeCodeBuddyCli();
         if (res.models.isNotEmpty) {
