@@ -220,7 +220,17 @@ Future<void> main(List<String> arguments) async {
     _step('Signing ad hoc: \$LANGSHENAGENT_MACOS_SIGN_IDENTITY is not set');
     stdout.writeln(
       '  It opens on this machine only: Gatekeeper refuses it anywhere\n'
-      '  else.',
+      '  else, and macOS resets TCC permissions (Screen Recording /\n'
+      '  Accessibility) on every update.',
+    );
+  } else if (signing.selfSigned) {
+    _step(
+      'Signing with self-signed certificate: '
+      '${signing.displayLabel} (${signing.identity})',
+    );
+    stdout.writeln(
+      '  Stable designated requirement preserves macOS TCC permissions\n'
+      '  across updates (not notarised for Gatekeeper).',
     );
   } else if (signing.notary == null) {
     _step('Not notarising: \$LANGSHENAGENT_NOTARY_KEY is not set');
@@ -395,20 +405,66 @@ Future<List<File>> _finish(
   return [dmg, zip];
 }
 
-/// Signing with a Developer ID, and notarising, as the environment says
-/// (the variables at the top of this file).
-class _Signing {
-  _Signing(this.root, this.identity, this.notary);
+/// Default local self-signed certificate name used when no Developer ID is
+/// configured via `$LANGSHENAGENT_MACOS_SIGN_IDENTITY`. Keeps a stable
+/// designated requirement across updates so macOS TCC permissions (Screen
+/// Recording, Accessibility) persist after auto-update.
+const _defaultSelfSignedName = 'LangshenAgent Self-Signed';
 
-  /// Null when no identity is given (the app is then signed ad hoc).
+/// Signing with a Developer ID (and optional notarisation), or a persistent
+/// local self-signed certificate, as the environment and keychain provide.
+class _Signing {
+  _Signing(
+    this.root,
+    this.identity,
+    this.notary, {
+    this.selfSigned = false,
+    this.label,
+  });
+
+  /// Resolves the signing identity from `$LANGSHENAGENT_MACOS_SIGN_IDENTITY`,
+  /// or automatically uses a valid `LangshenAgent Self-Signed` certificate in
+  /// the keychain when present. Returns null to fall back to ad hoc signing.
   static _Signing? fromEnvironment(Directory root) {
     final environment = Platform.environment;
-    final identity = environment['LANGSHENAGENT_MACOS_SIGN_IDENTITY'] ?? '';
-    if (identity.isEmpty) return null;
+    final explicit = (environment['LANGSHENAGENT_MACOS_SIGN_IDENTITY'] ?? '')
+        .trim();
     final key = environment['LANGSHENAGENT_NOTARY_KEY'] ?? '';
     final keyId = environment['LANGSHENAGENT_NOTARY_KEY_ID'] ?? '';
     final issuer = environment['LANGSHENAGENT_NOTARY_ISSUER'] ?? '';
-    if (key.isEmpty) return _Signing(root, identity, null);
+
+    if (explicit == '-') return null;
+
+    if (explicit.isEmpty) {
+      final found = _findLocalIdentity(_defaultSelfSignedName);
+      if (found == null) return null;
+      return _Signing(
+        root,
+        found.sha1,
+        null,
+        selfSigned: true,
+        label: found.name,
+      );
+    }
+
+    final matched = _findLocalIdentity(explicit);
+    final resolvedName = matched?.name ?? explicit;
+    final isSelfSigned = !_isAppleCertificate(resolvedName);
+    if (key.isEmpty) {
+      return _Signing(
+        root,
+        explicit,
+        null,
+        selfSigned: isSelfSigned,
+        label: matched?.name,
+      );
+    }
+    if (isSelfSigned) {
+      _fail(
+        'Cannot notarise with self-signed identity "$resolvedName": '
+        'use a Developer ID Application certificate.',
+      );
+    }
     if (keyId.isEmpty || issuer.isEmpty) {
       _fail(
         '\$LANGSHENAGENT_NOTARY_KEY is set: \$LANGSHENAGENT_NOTARY_KEY_ID and '
@@ -416,14 +472,52 @@ class _Signing {
       );
     }
     if (!File(key).existsSync()) _fail('No API key at $key.');
-    return _Signing(root, identity, (key: key, keyId: keyId, issuer: issuer));
+    return _Signing(
+      root,
+      explicit,
+      (key: key, keyId: keyId, issuer: issuer),
+      label: matched?.name,
+    );
+  }
+
+  static bool _isAppleCertificate(String name) =>
+      name.startsWith('Developer ID Application:') ||
+      name.startsWith('Apple Development:') ||
+      name.startsWith('Apple Distribution:') ||
+      name.startsWith('Mac Developer:');
+
+  static ({String sha1, String name})? _findLocalIdentity(String query) {
+    final result = Process.runSync('security', [
+      'find-identity',
+      '-v',
+      '-p',
+      'codesigning',
+    ]);
+    if (result.exitCode != 0) return null;
+    final pattern = RegExp(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"');
+    final needle = query.toLowerCase();
+    for (final line in '${result.stdout}'.split('\n')) {
+      final m = pattern.firstMatch(line);
+      if (m == null) continue;
+      final sha1 = m.group(1)!.toUpperCase();
+      final name = m.group(2)!;
+      if (sha1.toLowerCase() == needle || name.toLowerCase() == needle) {
+        return (sha1: sha1, name: name);
+      }
+    }
+    return null;
   }
 
   final Directory root;
 
-  /// A Developer ID's name or SHA-1; `-` for ad hoc.
+  /// A Developer ID's name or SHA-1, a self-signed cert's SHA-1, or `-` for ad hoc.
   final String identity;
+  final bool selfSigned;
+  final String? label;
+
   bool get adHoc => identity == '-';
+  bool get hardenedRuntime => !adHoc && !selfSigned;
+  String get displayLabel => label ?? identity;
 
   final ({String key, String keyId, String issuer})? notary;
 
@@ -466,14 +560,16 @@ class _Signing {
     ], root.path);
   }
 
-  /// The hardened runtime and a secure timestamp only with a Developer ID,
-  /// which notarising asks for. Not ad hoc: the hardened runtime brings
-  /// library validation, which an ad hoc app fails on its own frameworks
-  /// (they have no Team ID to share with it), and dyld refuses to load
-  /// FlutterMacOS.framework at launch.
+  /// The hardened runtime and a secure timestamp only with an Apple Developer
+  /// ID, which notarising asks for. Not ad hoc or self-signed: the hardened
+  /// runtime brings library validation, which an app without a Team ID fails on
+  /// its own frameworks, and dyld refuses to load FlutterMacOS.framework at
+  /// launch. Self-signed certs also pass `--timestamp=none` to avoid contacting
+  /// Apple's timestamp authority.
   Future<void> sign(String path, {String? entitlements}) => _run('codesign', [
     '--force',
-    if (!adHoc) ...['--options', 'runtime', '--timestamp'],
+    if (hardenedRuntime) ...['--options', 'runtime', '--timestamp'],
+    if (selfSigned) '--timestamp=none',
     if (entitlements != null) ...['--entitlements', entitlements],
     '--sign',
     identity,
