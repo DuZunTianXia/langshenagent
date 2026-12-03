@@ -1514,7 +1514,11 @@ class _AntigravityPageState extends State<AntigravityPage> {
                           Padding(
                             padding: const EdgeInsets.only(top: 32),
                             child: BEmptyState(
-                              icon: Icons.rocket_launch_outlined,
+                              iconWidget: Image.asset(
+                                'assets/provider_logos/antigravity.png',
+                                width: 34,
+                                height: 34,
+                              ),
                               title: '还没有 Antigravity 账号',
                               subtitle: '点击右上角 + 导入 Cockpit Tools JSON 或新建账号槽位。',
                               actionLabel: '导入 Cockpit JSON',
@@ -2136,8 +2140,8 @@ class _AccountCard extends StatelessWidget {
   final VoidCallback onDelete;
 
   static Color _quotaColor(int pct) {
-    if (pct >= 50) return AppColors.added;
-    if (pct >= 20) return AppColors.caution;
+    if (pct >= 60) return AppColors.added;
+    if (pct >= 30) return AppColors.caution;
     return AppColors.removed;
   }
 
@@ -2255,25 +2259,92 @@ class _AccountCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
-          if (account.quotas.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppColors.bubbleFill,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                '暂无配额数据，点击下方刷新获取',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-              ),
-            )
-          else
-            _QuotaGrid(
-              quotas: account.quotas,
-              quotaColor: _quotaColor,
-              formatReset: _formatReset,
-            ),
+          // Unified Quota Container: Composite Quota Summary + 2x2 Tile Grid
+          Builder(
+            builder: (_) {
+              final hasAvg = account.quotas.isNotEmpty;
+              final avgPct = hasAvg
+                  ? (account.quotas.fold<int>(
+                              0,
+                              (sum, q) => sum + q.percentage.clamp(0, 100),
+                            ) /
+                            account.quotas.length)
+                        .round()
+                        .clamp(0, 100)
+                  : null;
+              final summaryColor = avgPct != null
+                  ? _quotaColor(avgPct)
+                  : AppColors.partBorder;
+              return Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.bubbleFill,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.partBorder, width: 0.6),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '综合配额',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          avgPct != null ? '$avgPct%' : '--',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: avgPct != null
+                                ? summaryColor
+                                : AppColors.textPrimary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: avgPct != null ? avgPct / 100.0 : 0,
+                        minHeight: 4.5,
+                        backgroundColor: AppColors.partBorder,
+                        valueColor: AlwaysStoppedAnimation(summaryColor),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Divider(height: 1, color: AppColors.partBorder),
+                    const SizedBox(height: 8),
+                    if (account.quotas.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text(
+                          '暂无配额数据，点击下方刷新获取',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      )
+                    else
+                      _QuotaGrid(
+                        quotas: account.quotas,
+                        quotaColor: _quotaColor,
+                        formatReset: _formatReset,
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -2328,16 +2399,15 @@ class _AccountCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              if (account.lastSwitchedAt != null)
-                Expanded(
-                  child: Text(
-                    '切换 ${_formatTime(account.lastSwitchedAt!)}',
-                    style: TextStyle(fontSize: 11.5, color: AppColors.textFaint),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                )
-              else
-                const Spacer(),
+              Expanded(
+                child: Text(
+                  account.lastSwitchedAt != null
+                      ? '切换 ${_formatTime(account.lastSwitchedAt!)}'
+                      : '从未切换',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textFaint),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -2475,12 +2545,12 @@ class _QuotaGrid extends StatelessWidget {
         Row(
           children: [
             Expanded(child: _tile(left)),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Expanded(child: right != null ? _tile(right) : const SizedBox()),
           ],
         ),
       );
-      if (i + 2 < quotas.length) rows.add(const SizedBox(height: 8));
+      if (i + 2 < quotas.length) rows.add(const SizedBox(height: 6));
     }
     return Column(children: rows);
   }
@@ -2490,10 +2560,10 @@ class _QuotaGrid extends StatelessWidget {
     final color = quotaColor(pct);
     final reset = formatReset(q.resetsAt);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
       decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(10),
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(9),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2511,12 +2581,14 @@ class _QuotaGrid extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 4),
               Text(
                 '$pct%',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
                   color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
@@ -2531,13 +2603,18 @@ class _QuotaGrid extends StatelessWidget {
               valueColor: AlwaysStoppedAnimation(color),
             ),
           ),
-          if (reset.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              '重置 $reset',
-              style: TextStyle(fontSize: 10.5, color: AppColors.textFaint),
-            ),
-          ],
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 14,
+            child: reset.isNotEmpty
+                ? Text(
+                    '重置 $reset',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10.5, color: AppColors.textFaint),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ],
       ),
     );

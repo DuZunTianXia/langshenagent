@@ -228,6 +228,7 @@ class BEmptyState extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.icon = Icons.inbox_outlined,
+    this.iconWidget,
     this.actionLabel,
     this.onAction,
   });
@@ -235,6 +236,7 @@ class BEmptyState extends StatelessWidget {
   final String title;
   final String? subtitle;
   final IconData icon;
+  final Widget? iconWidget;
   final String? actionLabel;
   final VoidCallback? onAction;
 
@@ -263,7 +265,9 @@ class BEmptyState extends StatelessWidget {
                 width: 0.75,
               ),
             ),
-            child: Icon(icon, size: 34, color: AppColors.accent),
+            child: Center(
+              child: iconWidget ?? Icon(icon, size: 34, color: AppColors.accent),
+            ),
           ),
           const SizedBox(height: 20),
           Text(

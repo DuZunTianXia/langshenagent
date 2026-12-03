@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore, newUuid;
 import 'package:bao_remote/acp.dart';
@@ -40,18 +41,19 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
 
   final workingDirectory =
       Directory(launch.cwd).existsSync() ? launch.cwd : null;
-  final cliArgs = buildCodeBuddyCliArgs(launch, isWindows: Platform.isWindows);
   Future<AcpTransport> spawn() async {
     final processEnv = await codeBuddyProcessEnvironment(
       executable: executable,
       base: base,
     );
+    final cmd = resolveCodeBuddyCommand(executable, processEnv);
+    final cliArgs = buildCodeBuddyCliArgs(launch, isWindows: cmd.runInShell);
     final process = await Process.start(
-      executable,
-      cliArgs,
+      cmd.executable,
+      [...cmd.prefixArgs, ...cliArgs],
       workingDirectory: workingDirectory,
       environment: processEnv,
-      runInShell: Platform.isWindows,
+      runInShell: cmd.runInShell,
     );
     return AcpProcessTransport(process);
   }
@@ -61,6 +63,10 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
     initial,
     store,
     spawnTransport: spawn,
+    inlineSystemPromptInCli: !resolveCodeBuddyCommand(
+      executable,
+      base,
+    ).runInShell,
   );
 }
 
@@ -76,6 +82,15 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   /// before force-respawning the subprocess so the session cannot wedge.
   static const Duration defaultCancelGrace = Duration(seconds: 6);
 
+  /// Quiet window after `session/prompt` resolves to drain late async
+  /// `session/update` chunks (CodeBuddy CLI's `combineSubject.subscribe(async)`
+  /// can flush the final text / `[next-button:...]` chunks a few milliseconds
+  /// after `session/prompt` resolves).
+  static const Duration defaultTrailingDrain = Duration(milliseconds: 120);
+
+  /// Upper bound while actively draining trailing chunks after `session/prompt`.
+  static const Duration defaultTrailingDrainMax = Duration(milliseconds: 2000);
+
   @visibleForTesting
   factory CodeBuddyTransport.forTest(
     ClaudeLaunch launch,
@@ -83,6 +98,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     SessionStore? sessionStore,
     Duration cancelBarrier = Duration.zero,
     Duration cancelGrace = defaultCancelGrace,
+    Duration trailingDrain = Duration.zero,
+    Duration trailingDrainMax = defaultTrailingDrainMax,
     Future<AcpTransport> Function()? spawnTransport,
   }) => CodeBuddyTransport._(
     launch,
@@ -94,6 +111,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         ),
     cancelBarrier: cancelBarrier,
     cancelGrace: cancelGrace,
+    trailingDrain: trailingDrain,
+    trailingDrainMax: trailingDrainMax,
     spawnTransport: spawnTransport,
   );
 
@@ -103,10 +122,16 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     this._store, {
     this._cancelBarrier = defaultCancelBarrier,
     this._cancelGrace = defaultCancelGrace,
+    this._trailingDrain = defaultTrailingDrain,
+    this._trailingDrainMax = defaultTrailingDrainMax,
     this._spawnTransport,
+    this._inlineSystemPromptInCli = true,
   }) : _currentModel = launch.model,
        _mode = launch.permissionMode,
-       _effort = launch.settings['effortLevel'] as String? {
+       _effort = launch.settings['effortLevel'] as String?,
+       _contextSize = (launch.autocompact != null && launch.autocompact! > 0)
+           ? launch.autocompact
+           : null {
     // Prevent unhandled async error if _boot() fails before any caller awaits _ready.
     _ready.future.ignore();
     _attachConnection(rawTransport);
@@ -117,16 +142,24 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   final SessionStore _store;
   final Duration _cancelBarrier;
   final Duration _cancelGrace;
+  final Duration _trailingDrain;
+  final Duration _trailingDrainMax;
   final Future<AcpTransport> Function()? _spawnTransport;
+  final bool _inlineSystemPromptInCli;
   late AcpConnection _conn;
   int _connGen = 0;
   int _turnSeq = 0;
   bool _needsRespawn = false;
   bool _sentSystemPrompt = false;
+  bool _autoCompacting = false;
   DateTime? _lastCancelAt;
   String? _lastCancelSessionId;
   Timer? _cancelGraceTimer;
   bool _turnEmittedAny = false;
+  bool _turnEmittedText = false;
+  bool _sessionEndSeen = false;
+  Completer<void>? _sessionEndWaiter;
+  Completer<void>? _streamChunkWaiter;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   final Completer<void> _exited = Completer();
@@ -144,6 +177,10 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       conn.exited.then((exit) {
         // Ignore exits from a connection that was intentionally replaced on rewind.
         if (gen != _connGen) return;
+        // Flush any open unsolicited text block before shutting down so no
+        // streamed assistant output is lost on unexpected CLI exit.
+        _closeOpenBlock();
+        _completeDrainWaiters();
         if (!_messages.isClosed) {
           _messages.add(ClaudeExit.message(exit.code, exit.stderr));
           unawaited(_messages.close());
@@ -169,6 +206,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   int _planSeq = 0;
   String? _openBlockId;
   String? _openBlockType; // 'thinking' or 'text'
+  String? _openBlockParent;
   final StringBuffer _openBlockText = StringBuffer();
   int? _usedTokens;
   int? _contextSize;
@@ -199,7 +237,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   @override
   void close() {
     if (_closed) return;
+    _closeOpenBlock();
     _closed = true;
+    _completeDrainWaiters();
     _cancelGraceTimer?.cancel();
     _cancelGraceTimer = null;
     _queue.clear();
@@ -273,7 +313,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
             },
       ];
     }
-    if (_currentModel case final model? when model.isNotEmpty) {
+    if (_currentModel case final model?
+        when model.isNotEmpty && model != 'default') {
       try {
         await _conn.request('session/set_model', {
           'sessionId': sid,
@@ -384,6 +425,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   void _interruptActiveTurn() {
     if (!_turning || _turnCancelled) return;
     _turnCancelled = true;
+    _completeDrainWaiters();
     final turnSeq = _turnSeq;
     for (final MapEntry(key: reqId, value: p) in _pendingPerms.entries) {
       if (!p.completer.isCompleted) {
@@ -450,6 +492,26 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       _interruptActiveTurn();
       if (requestId != null) _emitControlResponse(requestId);
       return;
+    }
+
+    // Update local model / mode / effort eagerly before awaiting `_ready` so
+    // `_ensureAcpSession()` picks up changes made while boot is in flight.
+    if (subtype == 'set_model') {
+      final model = request['model'] as String?;
+      if (model != null && model.isNotEmpty && model != 'default') {
+        _currentModel = model;
+      }
+    } else if (subtype == 'set_permission_mode') {
+      final mode = request['mode'] as String?;
+      if (mode != null && mode.isNotEmpty) {
+        _mode = mode;
+      }
+    } else if (subtype == 'apply_flag_settings') {
+      final settings = (request['settings'] as Map?)?.cast<String, Object?>();
+      final effort = settings?['effortLevel'] as String?;
+      if (effort != null && effort.isNotEmpty) {
+        _effort = effort;
+      }
     }
 
     try {
@@ -717,31 +779,19 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       return;
     }
 
-    final prompt = <Map<String, Object?>>[
-      if (Platform.isWindows &&
-          !_sentSystemPrompt &&
-          launch.systemPrompt.isNotEmpty)
-        {
-          'type': 'text',
-          'text': '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
-        },
-      if (handoff != null) {'type': 'text', 'text': handoff},
-    ];
-    if (Platform.isWindows && launch.systemPrompt.isNotEmpty) {
-      _sentSystemPrompt = true;
-    }
+    final userBlocks = <Map<String, Object?>>[];
     if (content is String) {
-      prompt.add({'type': 'text', 'text': content});
+      userBlocks.add({'type': 'text', 'text': content});
     } else if (content is List) {
       for (final block in content) {
         if (block is! Map) continue;
         final bType = block['type'];
         if (bType == 'text' && block['text'] is String) {
-          prompt.add({'type': 'text', 'text': block['text']});
+          userBlocks.add({'type': 'text', 'text': block['text']});
         } else if (bType == 'image' && block['source'] is Map) {
           final src = block['source'] as Map;
           if (src['data'] is String && src['media_type'] is String) {
-            prompt.add({
+            userBlocks.add({
               'type': 'image',
               'data': src['data'],
               'mimeType': src['media_type'],
@@ -750,17 +800,66 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         }
       }
     }
-    if (prompt.isEmpty) prompt.add({'type': 'text', 'text': ''});
+    if (userBlocks.isEmpty) userBlocks.add({'type': 'text', 'text': ''});
 
-    _openBlockType = null;
-    _openBlockId = null;
-    _openBlockText.clear();
+    // Detect slash commands (including `/compact`) across both String and List
+    // content blocks, and keep slash commands first so CodeBuddy's ACP command
+    // parser recognizes them even when a handoff or Windows system reminder is
+    // attached.
+    final slashIndex = userBlocks.indexWhere((b) {
+      if (b['type'] != 'text') return false;
+      final t = (b['text'] as String? ?? '').trim();
+      return t.startsWith('/') && !t.startsWith('//') && t.length > 1;
+    });
+    final slashText = slashIndex >= 0
+        ? (userBlocks[slashIndex]['text'] as String).trim()
+        : null;
+    final isCompact =
+        slashText != null &&
+        (slashText == '/compact' || slashText.startsWith('/compact '));
+    final needsFallbackSystemPrompt =
+        !_inlineSystemPromptInCli &&
+        !_sentSystemPrompt &&
+        !isCompact &&
+        launch.systemPrompt.isNotEmpty;
+    final prompt = <Map<String, Object?>>[];
+    if (slashIndex >= 0) {
+      prompt.add(userBlocks[slashIndex]);
+      if (needsFallbackSystemPrompt) {
+        prompt.add({
+          'type': 'text',
+          'text': '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
+        });
+      }
+      if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
+      for (var i = 0; i < userBlocks.length; i++) {
+        if (i != slashIndex) prompt.add(userBlocks[i]);
+      }
+    } else {
+      if (needsFallbackSystemPrompt) {
+        prompt.add({
+          'type': 'text',
+          'text': '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
+        });
+      }
+      if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
+      prompt.addAll(userBlocks);
+    }
+    if (needsFallbackSystemPrompt) {
+      _sentSystemPrompt = true;
+    }
+
+    // Flush any open block left over from an unsolicited background turn
+    // before starting this turn so no streamed reply is ever wiped.
+    _closeOpenBlock();
+    _turnEmittedAny = false;
+    _turnEmittedText = false;
+    _sessionEndSeen = false;
+    _completeDrainWaiters();
     _seenTools.clear();
     _completedTools.clear();
+    _autoCompacting = false;
 
-    final isCompact =
-        content is String &&
-        (content.trim() == '/compact' || content.trim().startsWith('/compact '));
     if (isCompact) {
       _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
     }
@@ -781,6 +880,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           _cancelBarrier > Duration.zero) {
         await Future<void>.delayed(_cancelBarrier);
         if (!_turnCancelled && !_closed) {
+          _sessionEndSeen = false;
           res = await _conn.request('session/prompt', {
             'sessionId': sid,
             'prompt': prompt,
@@ -788,11 +888,49 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           stopReason = res['stopReason'] as String?;
         }
       }
-      _closeOpenBlock();
       final cancelled = _turnCancelled || stopReason == 'cancelled';
+      // Drain trailing async `session/update` chunks (CodeBuddy CLI's
+      // `combineSubject.subscribe(async)` may flush the final text or
+      // `[next-button:...]` line a few milliseconds after `session/prompt`
+      // resolves) before closing the open block and emitting `result`.
+      await _drainTrailingUpdates(cancelled: cancelled);
+      _closeOpenBlock();
       _settleUnfinishedTools(interrupted: cancelled);
       _syncedUuid = _store.leaf;
-      if (!cancelled && stopReason == 'refusal' && !_turnEmittedAny) {
+      final rawUsage = res['usage'] is Map
+          ? (res['usage'] as Map).cast<String, Object?>()
+          : const <String, Object?>{};
+      final inputTokens =
+          (rawUsage['inputTokens'] as num?)?.toInt() ?? _usedTokens ?? 0;
+      final outputTokens = (rawUsage['outputTokens'] as num?)?.toInt() ?? 0;
+      final cacheRead = (rawUsage['cachedReadTokens'] as num?)?.toInt() ?? 0;
+      final cacheWrite = (rawUsage['cachedWriteTokens'] as num?)?.toInt() ?? 0;
+
+      if (!cancelled && stopReason == 'error') {
+        final rawErr = res['error'];
+        final baseMsg = switch (rawErr) {
+          {'message': final String m} when m.isNotEmpty => m,
+          final String s when s.isNotEmpty => s,
+          _ => (res['message'] as String?) ?? 'CodeBuddy 执行出错（stopReason: error）',
+        };
+        final rotated = _maybeRotateOnError(baseMsg);
+        if (rotated != null) {
+          _dropAndRespawn(clearSynced: true);
+        }
+        final errText = rotated == null
+            ? baseMsg
+            : '$baseMsg\n（当前账号额度已用尽，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
+        _emit({
+          'type': 'result',
+          'subtype': 'error_during_execution',
+          'is_error': true,
+          'duration_ms': stopwatch.elapsedMilliseconds,
+          'session_id': _store.sessionId,
+          'stop_reason': 'error',
+          'result': errText,
+          'errors': [errText],
+        });
+      } else if (!cancelled && stopReason == 'refusal' && !_turnEmittedAny) {
         const refusalMsg = '模型拒绝回复（触发内容安全过滤 / refusal）';
         _emit({
           'type': 'result',
@@ -804,6 +942,27 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           'result': refusalMsg,
           'errors': const [refusalMsg],
         });
+      } else if (!cancelled &&
+          (stopReason == 'max_tokens' || stopReason == 'max_turn_requests')) {
+        final limitMsg = stopReason == 'max_tokens'
+            ? '输出达到长度上限（max_tokens），回复可能未完整，可发送「继续」接续生成。'
+            : '已达到单轮最大工具调用步数上限（max_turn_requests），可发送「继续」接续执行。';
+        _emit({
+          'type': 'result',
+          'subtype': 'error_during_execution',
+          'is_error': true,
+          'duration_ms': stopwatch.elapsedMilliseconds,
+          'session_id': _store.sessionId,
+          'stop_reason': stopReason,
+          'result': limitMsg,
+          'errors': [limitMsg],
+          'usage': {
+            'input_tokens': inputTokens,
+            'output_tokens': outputTokens,
+            'cache_read_input_tokens': cacheRead,
+            'cache_creation_input_tokens': cacheWrite,
+          },
+        });
       } else {
         _emit({
           'type': 'result',
@@ -813,10 +972,10 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           'session_id': _store.sessionId,
           'stop_reason': cancelled ? 'cancelled' : (stopReason ?? 'end_turn'),
           'usage': {
-            'input_tokens': _usedTokens ?? 0,
-            'output_tokens': 0,
-            'cache_read_input_tokens': 0,
-            'cache_creation_input_tokens': 0,
+            'input_tokens': inputTokens,
+            'output_tokens': outputTokens,
+            'cache_read_input_tokens': cacheRead,
+            'cache_creation_input_tokens': cacheWrite,
           },
           if (_currentModel != null || _contextSize != null)
             'modelUsage': {
@@ -859,7 +1018,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         });
       }
     } finally {
-      if (isCompact) {
+      if (isCompact || _autoCompacting) {
+        _autoCompacting = false;
         _emit({'type': 'system', 'subtype': 'status', 'status': null});
       }
     }
@@ -1036,7 +1196,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         'subtype': 'can_use_tool',
         'tool_name': toolName,
         'input': rawInput,
-        'tool_use_id': toolCallId.isNotEmpty ? toolCallId : requestId,
+        'tool_use_id': toolCallId.isNotEmpty
+            ? _sanitizeToolId(toolCallId)
+            : requestId,
         if (!interactiveTool && allowAlways != null)
           'permission_suggestions': [
             {
@@ -1080,16 +1242,57 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         params['sessionId'] != _acpSessionId) {
       return;
     }
+    final meta = (update['_meta'] as Map?)?.cast<String, Object?>();
+    final isCompactInternal = meta?['codebuddy.ai/isCompactInternal'] == true;
+    final parentToolCallId = switch (meta?['codebuddy.ai/parentToolCallId']) {
+      final String id when id.isNotEmpty => _sanitizeToolId(id),
+      _ => null,
+    };
+    if (isCompactInternal) {
+      if (!_autoCompacting) {
+        _autoCompacting = true;
+        _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
+      }
+      return;
+    }
+    if (_autoCompacting &&
+        (update['sessionUpdate'] == 'agent_message_chunk' ||
+            update['sessionUpdate'] == 'agent_thought_chunk' ||
+            update['sessionUpdate'] == 'tool_call')) {
+      _autoCompacting = false;
+      _emit({'type': 'system', 'subtype': 'status', 'status': null});
+    }
     switch (update['sessionUpdate']) {
       case 'agent_thought_chunk':
-        final text = (update['content'] as Map?)?['text'] as String?;
-        if (text != null && text.isNotEmpty) _emitDelta('thinking', text);
+        final text = _extractUpdateText(update['content']);
+        if (text != null && text.isNotEmpty) {
+          _notifyStreamChunk();
+          _emitDelta('thinking', text, parentToolUseId: parentToolCallId);
+        }
       case 'agent_message_chunk':
-        final text = (update['content'] as Map?)?['text'] as String?;
-        if (text != null && text.isNotEmpty) _emitDelta('text', text);
+        final text = _extractUpdateText(update['content']);
+        if (text != null && text.isNotEmpty) {
+          _turnEmittedText = true;
+          _notifyStreamChunk();
+          _emitDelta('text', text, parentToolUseId: parentToolCallId);
+        }
       case 'tool_call':
       case 'tool_call_update':
-        _onToolCall(update);
+        _notifyStreamChunk();
+        _onToolCall(update, parentToolUseId: parentToolCallId);
+      case 'session_end':
+        _sessionEndSeen = true;
+        final waiter = _sessionEndWaiter;
+        _sessionEndWaiter = null;
+        if (waiter != null && !waiter.isCompleted) waiter.complete();
+        // When an unsolicited background turn (e.g. background Bash or
+        // subagent completion) finishes without an in-flight `session/prompt`,
+        // close and persist its open reply block so it is never lost.
+        if (!_turning) {
+          _closeOpenBlock();
+          _settleUnfinishedTools(interrupted: false);
+          _syncedUuid = _store.leaf;
+        }
       case 'plan':
         _onPlanUpdate(update);
       case 'current_mode_update':
@@ -1124,6 +1327,80 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         }
       case 'usage_update':
         _onUsageUpdate(update);
+    }
+  }
+
+  static String? _extractUpdateText(Object? content) => switch (content) {
+    final String s => s,
+    final Map m => m['text'] as String?,
+    _ => null,
+  };
+
+  static bool _hasUnclosedTrailingSuggestion(String text) {
+    final trimmed = text.trimRight();
+    if (trimmed.isEmpty) return false;
+    final lb = trimmed.lastIndexOf('[next-button');
+    if (lb >= 0 && trimmed.indexOf(']', lb) < 0) return true;
+    final lt = trimmed.lastIndexOf('<reply_suggestion');
+    if (lt >= 0 && trimmed.indexOf('</reply_suggestion>', lt) < 0) return true;
+    return false;
+  }
+
+  void _notifyStreamChunk() {
+    final waiter = _streamChunkWaiter;
+    _streamChunkWaiter = null;
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
+  }
+
+  void _completeDrainWaiters() {
+    final endWaiter = _sessionEndWaiter;
+    _sessionEndWaiter = null;
+    if (endWaiter != null && !endWaiter.isCompleted) endWaiter.complete();
+    _notifyStreamChunk();
+  }
+
+  Future<void> _drainTrailingUpdates({required bool cancelled}) async {
+    if (cancelled || _closed) return;
+    // Always yield one event-loop turn so any already-buffered stdio lines
+    // delivered right alongside the `session/prompt` response are processed.
+    await Future<void>.delayed(Duration.zero);
+    if (_closed || _turnCancelled || _sessionEndSeen) return;
+    if (_trailingDrain <= Duration.zero) return;
+
+    final drainWatch = Stopwatch()..start();
+    while (!_closed &&
+        !_turnCancelled &&
+        !_sessionEndSeen &&
+        drainWatch.elapsed < _trailingDrainMax) {
+      final hasOpenPartial =
+          _openBlockType == 'text' &&
+          _hasUnclosedTrailingSuggestion(_openBlockText.toString());
+      final quietMs = (hasOpenPartial || !_turnEmittedText)
+          ? math.max(_trailingDrain.inMilliseconds, 250)
+          : _trailingDrain.inMilliseconds;
+      final remainingMs =
+          (_trailingDrainMax - drainWatch.elapsed).inMilliseconds;
+      if (remainingMs <= 0) break;
+      final waitMs = math.min(quietMs, remainingMs);
+
+      final chunkWaiter = Completer<void>();
+      final endWaiter = Completer<void>();
+      _streamChunkWaiter = chunkWaiter;
+      _sessionEndWaiter = endWaiter;
+
+      var gotChunk = false;
+      await Future.any<void>([
+        chunkWaiter.future.then((_) => gotChunk = true),
+        endWaiter.future,
+        Future<void>.delayed(Duration(milliseconds: waitMs)),
+      ]);
+      if (identical(_streamChunkWaiter, chunkWaiter)) {
+        _streamChunkWaiter = null;
+      }
+      if (identical(_sessionEndWaiter, endWaiter)) {
+        _sessionEndWaiter = null;
+      }
+      if (!gotChunk) break;
     }
   }
 
@@ -1258,13 +1535,14 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     };
   }
 
-  void _emitDelta(String kind, String text) {
+  void _emitDelta(String kind, String text, {String? parentToolUseId}) {
     _turnEmittedAny = true;
-    if (_openBlockType != kind) {
+    if (_openBlockType != kind || _openBlockParent != parentToolUseId) {
       _closeOpenBlock();
       final msgId = 'msg_cb_${++_msgSeq}';
       _openBlockType = kind;
       _openBlockId = msgId;
+      _openBlockParent = parentToolUseId;
       _openBlockText.clear();
       _emit({
         'type': 'stream_event',
@@ -1276,7 +1554,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
             'model': _currentModel ?? '',
           },
         },
-        'parent_tool_use_id': null,
+        'parent_tool_use_id': parentToolUseId,
       });
       _emit({
         'type': 'stream_event',
@@ -1287,7 +1565,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
               ? const {'type': 'thinking', 'thinking': ''}
               : const {'type': 'text', 'text': ''},
         },
-        'parent_tool_use_id': null,
+        'parent_tool_use_id': parentToolUseId,
       });
     }
     _openBlockText.write(text);
@@ -1300,27 +1578,29 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
             ? {'type': 'thinking_delta', 'thinking': text, 'timed': true}
             : {'type': 'text_delta', 'text': text},
       },
-      'parent_tool_use_id': null,
+      'parent_tool_use_id': parentToolUseId,
     });
   }
 
   void _closeOpenBlock() {
     final kind = _openBlockType;
     final msgId = _openBlockId;
+    final parentToolUseId = _openBlockParent;
     if (kind == null || msgId == null) return;
     final text = _openBlockText.toString();
     _openBlockType = null;
     _openBlockId = null;
+    _openBlockParent = null;
     _openBlockText.clear();
     _emit({
       'type': 'stream_event',
       'event': const {'type': 'content_block_stop', 'index': 0},
-      'parent_tool_use_id': null,
+      'parent_tool_use_id': parentToolUseId,
     });
     _emit({
       'type': 'stream_event',
       'event': const {'type': 'message_stop'},
-      'parent_tool_use_id': null,
+      'parent_tool_use_id': parentToolUseId,
     });
     final assistantMessage = {
       'id': msgId,
@@ -1333,14 +1613,30 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           {'type': 'text', 'text': text},
       ],
     };
+    // Never persist unsigned `thinking` blocks into SessionStore JSONL:
+    // Anthropic's API rejects unsigned thinking blocks with HTTP 400 if the
+    // user later switches this conversation from CodeBuddy to Claude Code.
+    if (kind == 'thinking') {
+      _emit({
+        'type': 'assistant',
+        'message': assistantMessage,
+        'parent_tool_use_id': parentToolUseId,
+        'uuid': newUuid(),
+      });
+      return;
+    }
     final entry = _store.append({
       'type': 'assistant',
       'message': assistantMessage,
+      if (parentToolUseId != null) ...{
+        'parent_tool_use_id': parentToolUseId,
+        'isSidechain': true,
+      },
     });
     _emit({
       'type': 'assistant',
       'message': entry['message'],
-      'parent_tool_use_id': null,
+      'parent_tool_use_id': parentToolUseId,
       'uuid': entry['uuid'],
     });
   }
@@ -1367,10 +1663,15 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       final stored = _store.append({
         'type': 'user',
         'message': resultMessage,
+        if (state.parentToolUseId != null) ...{
+          'parent_tool_use_id': state.parentToolUseId,
+          'isSidechain': true,
+        },
       });
       _emit({
         'type': 'user',
         'message': stored['message'],
+        'parent_tool_use_id': state.parentToolUseId,
         'uuid': stored['uuid'],
       });
     }
@@ -1395,20 +1696,35 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final stored = _store.append({
       'type': 'assistant',
       'message': toolMessage,
+      if (state.parentToolUseId != null) ...{
+        'parent_tool_use_id': state.parentToolUseId,
+        'isSidechain': true,
+      },
     });
     state.persistedUuid = stored['uuid'] as String?;
   }
 
-  void _onToolCall(Map<String, Object?> update) {
+  void _onToolCall(Map<String, Object?> update, {String? parentToolUseId}) {
+    final meta = (update['_meta'] as Map?)?.cast<String, Object?>();
+    final metaToolName = meta?['codebuddy.ai/toolName'] as String?;
+    // CodeBuddy converts TodoWrite into `sessionUpdate: 'plan'` and suppresses
+    // its `function_call_result`, so ignore raw TodoWrite tool_calls to avoid
+    // duplicate or permanently unfinished TodoWrite cards.
+    if (metaToolName == 'TodoWrite' && parentToolUseId == null) return;
+
     _turnEmittedAny = true;
     _closeOpenBlock();
-    final callId = update['toolCallId'] as String?;
-    if (callId == null) return;
+    final rawCallId = update['toolCallId'] as String?;
+    if (rawCallId == null || rawCallId.isEmpty) return;
+    final callId = _sanitizeToolId(rawCallId);
     final isNew = !_seenTools.containsKey(callId);
     final state = _seenTools.putIfAbsent(
       callId,
       () => _CbToolState(callId, 'msg_cb_${++_msgSeq}'),
     );
+    if (parentToolUseId != null) {
+      state.parentToolUseId ??= parentToolUseId;
+    }
     final prevInput = state.acp.input;
     state.acp.merge(update);
     // Do not wipe previously captured arguments if a later status update sends
@@ -1436,7 +1752,22 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     // `{type: 'diff', path, oldText, newText}` block in the initial `tool_call`
     // and then replaces `content` with a plain text summary on `completed`.
     if (state.acp.diff case final d?) {
-      state.savedDiff = d;
+      final normOld = d.oldText?.replaceAll('\r\n', '\n');
+      final normNew = d.newText.replaceAll('\r\n', '\n');
+      state.savedDiff = (path: d.path, oldText: normOld, newText: normNew);
+      if (normOld != d.oldText || normNew != d.newText) {
+        state.acp.content = [
+          for (final block in state.acp.content)
+            if (block is Map && block['type'] == 'diff')
+              {
+                ...block,
+                'oldText': ?normOld,
+                'newText': normNew,
+              }
+            else
+              block,
+        ];
+      }
     } else if (state.savedDiff != null) {
       state.acp.content = [
         ...state.acp.content,
@@ -1504,7 +1835,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
             },
           ],
         },
-        'parent_tool_use_id': null,
+        'parent_tool_use_id': state.parentToolUseId,
         if (state.persistedUuid != null) 'uuid': state.persistedUuid,
       });
     }
@@ -1532,7 +1863,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         try {
           final file = File(d.path);
           if (file.existsSync() && file.lengthSync() < 5 * 1024 * 1024) {
-            fileText = file.readAsStringSync();
+            fileText = file.readAsStringSync().replaceAll('\r\n', '\n');
           }
         } on Object {
           // Best-effort line numbering.
@@ -1557,11 +1888,16 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       final entry = _store.append({
         'type': 'user',
         'message': resultMessage,
+        if (state.parentToolUseId != null) ...{
+          'parent_tool_use_id': state.parentToolUseId,
+          'isSidechain': true,
+        },
         if (result.structured != null) 'toolUseResult': result.structured,
       });
       _emit({
         'type': 'user',
         'message': entry['message'],
+        'parent_tool_use_id': state.parentToolUseId,
         'uuid': entry['uuid'],
         if (result.structured != null) 'tool_use_result': result.structured,
       });
@@ -1689,6 +2025,12 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     });
   }
 
+  static final _validClaudeToolId = RegExp(r'^[A-Za-z0-9_-]+$');
+
+  static String _sanitizeToolId(String raw) => _validClaudeToolId.hasMatch(raw)
+      ? raw
+      : 'cb_${raw.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')}';
+
   void _emit(Map<String, Object?> msg) {
     if (!_messages.isClosed) {
       _messages.add({...msg, 'session_id': _store.sessionId});
@@ -1702,6 +2044,7 @@ class _CbToolState {
   final String callId;
   final String msgId;
   final AcpToolCall acp;
+  String? parentToolUseId;
   String? nativeName;
   String? planContent;
   String? planFilePath;

@@ -178,6 +178,10 @@ class LinkQuota {
             'plan': account.variant == CodeBuddyVariant.ai ? 'AI' : 'CN',
             if (account.id == activeId) 'current': true,
             'at': ?account.quota?.updatedAt?.millisecondsSinceEpoch,
+            if (account.quota case final q?
+                when q.effectiveTotal > 0 || q.error == null)
+              'summary':
+                  '当前总积分 ${formatCodeBuddyCredits(q.effectiveRemaining)} / ${formatCodeBuddyCredits(q.effectiveTotal)} (${q.percentRemaining}%)',
             'windows': [
               for (final pkg
                   in account.quota?.packages ?? const <CodeBuddyCreditPackage>[])

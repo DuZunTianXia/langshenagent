@@ -11,11 +11,12 @@ import 'codebuddy_process_io.dart';
 Future<String?> _readVersion(String executable) async {
   try {
     final env = await codeBuddyProcessEnvironment(executable: executable);
+    final cmd = resolveCodeBuddyCommand(executable, env);
     final res = await Process.run(
-      executable,
-      const ['--version'],
+      cmd.executable,
+      [...cmd.prefixArgs, '--version'],
       environment: env,
-      runInShell: Platform.isWindows,
+      runInShell: cmd.runInShell,
     ).timeout(const Duration(seconds: 10));
     if (res.exitCode == 0) {
       final out = (res.stdout as String).trim();
@@ -107,9 +108,11 @@ Future<({bool ok, String message})> installCodeBuddyCli() async {
   final cliDir = managedCodeBuddyCliDir();
   try {
     Directory(cliDir).createSync(recursive: true);
+    final cmd = resolveNpmCommand(npm, env);
     final res = await Process.run(
-      npm,
+      cmd.executable,
       [
+        ...cmd.prefixArgs,
         'install',
         '--prefix',
         cliDir,
@@ -118,7 +121,7 @@ Future<({bool ok, String message})> installCodeBuddyCli() async {
         '@tencent-ai/codebuddy-code@latest',
       ],
       environment: env,
-      runInShell: Platform.isWindows,
+      runInShell: cmd.runInShell,
     ).timeout(const Duration(minutes: 5));
     if (res.exitCode == 0 && findManagedCodeBuddyExecutable() != null) {
       return (ok: true, message: 'CodeBuddy 托管 CLI 安装 / 更新完成');

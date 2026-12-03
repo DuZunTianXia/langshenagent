@@ -8,6 +8,7 @@ import '../acp/acp_kernel.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_environment.dart';
 import 'codebuddy_accounts.dart';
+import 'codebuddy_quota_io.dart';
 
 /// Isolated directory where LangshenAgent installs and manages CodeBuddy CLI
 /// (`<dataDir>/codebuddy/cli`), matching Antigravity's managed runtime layout.
@@ -37,7 +38,27 @@ Future<Map<String, String>> codeBuddyProcessEnvironment({
   Map<String, String>? base,
 }) async {
   final shellEnv = base ?? await ClaudeEnvironment.of();
-  final accountEnv = CodeBuddyAccountsStore.instance.envForActiveAccount();
+  final store = CodeBuddyAccountsStore.instance;
+  // Proactively refresh an expired (or about-to-expire) OAuth access token
+  // before spawning `codebuddy --acp` so idle sessions don't fail with 401.
+  if (store.activeAccount case final active?
+      when active.expiresAt != null &&
+          (active.refreshToken?.isNotEmpty ?? false) &&
+          DateTime.now().millisecondsSinceEpoch >=
+              active.expiresAt! - 5 * 60 * 1000) {
+    try {
+      final refreshed = await refreshCodeBuddyToken(
+        active,
+        proxy: store.effectiveProxyFor(active),
+      ).timeout(const Duration(seconds: 8));
+      if (refreshed != null && refreshed.accessToken != active.accessToken) {
+        store.upsertAccount(refreshed);
+      }
+    } on Object {
+      // Best-effort refresh; fall back to existing token if offline.
+    }
+  }
+  final accountEnv = store.envForActiveAccount();
   final merged = <String, String>{...shellEnv, ...accountEnv};
 
   final pathKey = Platform.isWindows
@@ -73,6 +94,98 @@ Future<Map<String, String>> codeBuddyProcessEnvironment({
   return merged;
 }
 
+/// Resolves how to execute [executable] without going through `cmd.exe` on
+/// Windows whenever `node.exe` and the CodeBuddy JS entrypoint can be invoked
+/// directly. Running `.cmd` shims via `cmd.exe` breaks when both the executable
+/// and arguments contain spaces and orphans child `node.exe` processes on kill.
+({String executable, List<String> prefixArgs, bool runInShell})
+resolveCodeBuddyCommand(
+  String executable,
+  Map<String, String> environment, {
+  bool? isWindowsOverride,
+}) {
+  final isWin = isWindowsOverride ?? Platform.isWindows;
+  final lower = executable.toLowerCase();
+  final isBatch = isWin && (lower.endsWith('.cmd') || lower.endsWith('.bat'));
+  if (!isBatch) {
+    return (executable: executable, prefixArgs: const [], runInShell: false);
+  }
+  final node = findNodeExecutable(environment, isWindowsOverride: isWin);
+  if (node != null) {
+    final dir = p.dirname(executable);
+    final candidates = [
+      // Managed or local `.bin\codebuddy.cmd` -> `..\@tencent-ai\codebuddy-code\bin\codebuddy`
+      p.normalize(p.join(dir, '..', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy')),
+      // Global npm prefix `<prefix>\codebuddy.cmd` -> `<prefix>\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy`
+      p.join(dir, 'node_modules', '@tencent-ai', 'codebuddy-code', 'bin', 'codebuddy'),
+    ];
+    for (final script in candidates) {
+      if (File(script).existsSync()) {
+        return (executable: node, prefixArgs: [script], runInShell: false);
+      }
+    }
+  }
+  return (executable: executable, prefixArgs: const [], runInShell: true);
+}
+
+/// Resolves `npm` on Windows to `node.exe <npm-cli.js>` when available so
+/// `npm install --prefix <dir>` never hits `cmd.exe` quote-stripping with spaces.
+({String executable, List<String> prefixArgs, bool runInShell})
+resolveNpmCommand(
+  String npm,
+  Map<String, String> environment, {
+  bool? isWindowsOverride,
+}) {
+  final isWin = isWindowsOverride ?? Platform.isWindows;
+  final lower = npm.toLowerCase();
+  final isBatch = isWin && (lower.endsWith('.cmd') || lower.endsWith('.bat'));
+  if (!isBatch) {
+    return (executable: npm, prefixArgs: const [], runInShell: false);
+  }
+  final node = findNodeExecutable(environment, isWindowsOverride: isWin);
+  if (node != null) {
+    final script = p.join(
+      p.dirname(npm),
+      'node_modules',
+      'npm',
+      'bin',
+      'npm-cli.js',
+    );
+    if (File(script).existsSync()) {
+      return (executable: node, prefixArgs: [script], runInShell: false);
+    }
+  }
+  return (executable: npm, prefixArgs: const [], runInShell: true);
+}
+
+/// Locates `node` / `node.exe` on [environment]'s `PATH` (or default Windows install dir).
+String? findNodeExecutable(
+  Map<String, String> environment, {
+  bool? isWindowsOverride,
+}) {
+  final isWin = isWindowsOverride ?? Platform.isWindows;
+  final names = isWin ? const ['node.exe', 'node'] : const ['node'];
+  final pathKey = isWin
+      ? environment.keys.firstWhere(
+          (k) => k.toLowerCase() == 'path',
+          orElse: () => 'PATH',
+        )
+      : 'PATH';
+  final sep = isWin ? ';' : ':';
+  final dirs = <String>[
+    for (final d in (environment[pathKey] ?? '').split(sep))
+      if (d.isNotEmpty) d,
+    if (isWin) r'C:\Program Files\nodejs',
+  ];
+  for (final dir in dirs) {
+    for (final name in names) {
+      final candidate = p.join(dir, name);
+      if (File(candidate).existsSync()) return candidate;
+    }
+  }
+  return null;
+}
+
 /// Locates and launches `codebuddy --acp` on the local machine.
 Future<AcpTransport> startCodeBuddyAcp(KernelContext context) async {
   final baseEnv = await ClaudeEnvironment.of();
@@ -95,12 +208,13 @@ Future<AcpTransport> startCodeBuddyAcp(KernelContext context) async {
       executable: executable,
       base: baseEnv,
     );
+    final cmd = resolveCodeBuddyCommand(executable, environment);
     final process = await Process.start(
-      executable,
-      const ['--acp'],
+      cmd.executable,
+      [...cmd.prefixArgs, '--acp'],
       workingDirectory: workingDirectory,
       environment: environment,
-      runInShell: Platform.isWindows,
+      runInShell: cmd.runInShell,
     );
     return AcpProcessTransport(process);
   } on ProcessException catch (error) {

@@ -783,13 +783,19 @@ class SettingsDialogState extends State<SettingsDialog> {
                   for (final section in sections)
                     _NavItem(
                       icon: icon(section),
-                      iconBuilder: section == SettingsSection.codebuddy
-                          ? (size, _) => Image.asset(
-                              'assets/provider_logos/codebuddy.png',
-                              width: size,
-                              height: size,
-                            )
-                          : null,
+                      iconBuilder: switch (section) {
+                        SettingsSection.antigravity => (size, _) => Image.asset(
+                          'assets/provider_logos/antigravity.png',
+                          width: size,
+                          height: size,
+                        ),
+                        SettingsSection.codebuddy => (size, _) => Image.asset(
+                          'assets/provider_logos/codebuddy.png',
+                          width: size,
+                          height: size,
+                        ),
+                        _ => null,
+                      },
                       label: label(context, section),
                       selected: section == _section,
                       onTap: () {

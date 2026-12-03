@@ -2573,8 +2573,8 @@ class WorkspaceBridge {
               'lastCheckinMessage': ?a.lastCheckinMessage,
               if (a.quota case final q?)
                 'quota': {
-                  'total': q.total,
-                  'remaining': q.remaining,
+                  'total': q.effectiveTotal,
+                  'remaining': q.effectiveRemaining,
                   'used': q.used,
                   'percentRemaining': q.percentRemaining,
                   'updatedAt': ?q.updatedAt?.millisecondsSinceEpoch,

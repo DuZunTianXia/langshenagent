@@ -313,6 +313,10 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
     list.sort((a, b) {
       switch (_sort) {
         case _CbSort.quota:
+          final remA = ((a['quota'] as Map?)?['remaining'] as num?) ?? -1;
+          final remB = ((b['quota'] as Map?)?['remaining'] as num?) ?? -1;
+          final byRem = remB.compareTo(remA);
+          if (byRem != 0) return byRem;
           final qa = ((a['quota'] as Map?)?['percentRemaining'] as num?) ?? -1;
           final qb = ((b['quota'] as Map?)?['percentRemaining'] as num?) ?? -1;
           return qb.compareTo(qa);
@@ -1260,9 +1264,16 @@ class _CodeBuddyAccountCard extends StatelessWidget {
   final VoidCallback onDelete;
 
   static Color _quotaColor(int pct) {
-    if (pct >= 50) return AppColors.added;
-    if (pct >= 20) return AppColors.caution;
+    if (pct >= 60) return AppColors.added;
+    if (pct >= 30) return AppColors.caution;
     return AppColors.removed;
+  }
+
+  static String _fmtNum(num value) {
+    final d = value.toDouble();
+    if (d == d.roundToDouble()) return d.round().toString();
+    final fixed = d.toStringAsFixed(1);
+    return fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
   }
 
   static String _formatExpire(int? ms) {
@@ -1275,11 +1286,25 @@ class _CodeBuddyAccountCard extends StatelessWidget {
     return '${diff.inMinutes}m';
   }
 
+  static String _formatSwitchTime(int? ms) {
+    if (ms == null || ms <= 0) return '从未切换';
+    final local = DateTime.fromMillisecondsSinceEpoch(ms).toLocal();
+    String p2(int v) => v.toString().padLeft(2, '0');
+    return '切换 ${p2(local.month)}-${p2(local.day)} ${p2(local.hour)}:${p2(local.minute)}';
+  }
+
+  static String _shortProxy(String raw) {
+    final stripped = raw.replaceFirst(RegExp(r'^[a-zA-Z0-9+.-]+://'), '');
+    final at = stripped.lastIndexOf('@');
+    final host = at >= 0 ? stripped.substring(at + 1) : stripped;
+    return host.length > 22 ? '${host.substring(0, 20)}…' : host;
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAi = account['variant'] == 'ai';
     final ownProxy = (account['proxy'] as String?)?.trim() ?? '';
-    final hasProxy = ownProxy.isNotEmpty || globalProxy.trim().isNotEmpty;
+    final hasOwnProxy = ownProxy.isNotEmpty;
     final note = (account['note'] as String?) ?? '';
     final tags = [
       for (final t in (account['tags'] as List?) ?? const [])
@@ -1290,6 +1315,27 @@ class _CodeBuddyAccountCard extends StatelessWidget {
       for (final p in (quota?['packages'] as List?) ?? const [])
         if (p is Map) p.cast<String, Object?>(),
     ];
+    final rawTotal = (quota?['total'] as num?)?.toDouble() ?? 0;
+    final rawRemaining = (quota?['remaining'] as num?)?.toDouble() ?? 0;
+    final totalCredits = rawTotal > 0
+        ? rawTotal
+        : packages.fold<double>(
+            0,
+            (sum, p) => sum + ((p['total'] as num?)?.toDouble() ?? 0),
+          );
+    final remainingCredits = rawTotal > 0
+        ? rawRemaining
+        : packages.fold<double>(
+            0,
+            (sum, p) => sum + ((p['remaining'] as num?)?.toDouble() ?? 0),
+          );
+    final quotaError = quota?['error'] as String?;
+    final hasTotals = quota != null && (totalCredits > 0 || quotaError == null);
+    final totalPct = totalCredits <= 0
+        ? 0
+        : ((remainingCredits / totalCredits) * 100).round().clamp(0, 100);
+    final totalColor = hasTotals ? _quotaColor(totalPct) : AppColors.partBorder;
+    final switchedMs = (account['lastSwitchedAt'] as num?)?.toInt();
 
     return Container(
       decoration: BoxDecoration(
@@ -1327,7 +1373,7 @@ class _CodeBuddyAccountCard extends StatelessWidget {
               ],
               const SizedBox(width: 6),
               _Badge(
-                label: isAi ? '国际版 AI' : '国内版 CN',
+                label: isAi ? 'AI' : 'CN',
                 color: isAi ? const Color(0xFF3B82F6) : AppColors.added,
               ),
             ],
@@ -1356,14 +1402,14 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: AppColors.accent.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(8),
+                        color: AppColors.bubbleFill,
+                        borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        tag,
+                        '#$tag',
                         style: TextStyle(
                           fontSize: 11,
-                          color: AppColors.accent,
+                          color: AppColors.textMuted,
                         ),
                       ),
                     ),
@@ -1372,57 +1418,123 @@ class _CodeBuddyAccountCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
-          // 2x2 Quota Grid (mirroring Antigravity _AccountCard)
-          if (packages.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                quota?['error'] as String? ?? '暂无配额缓存 · 点击下方刷新',
-                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
-              ),
-            )
-          else
-            Column(
+          // Unified Quota Container: Total Credits Summary + 2x2 Package Grid
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.bubbleFill,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.partBorder, width: 0.6),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var row = 0; row < packages.length; row += 2) ...[
-                  if (row > 0) const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(child: _quotaTile(packages[row])),
+                Row(
+                  children: [
+                    Text(
+                      '当前总积分',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      hasTotals
+                          ? '${_fmtNum(remainingCredits)} / ${_fmtNum(totalCredits)}'
+                          : '--',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (hasTotals) ...[
                       const SizedBox(width: 6),
-                      Expanded(
-                        child: row + 1 < packages.length
-                            ? _quotaTile(packages[row + 1])
-                            : const SizedBox.shrink(),
+                      Text(
+                        '$totalPct%',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: totalColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ],
+                  ],
+                ),
+                const SizedBox(height: 5),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: hasTotals ? totalPct / 100.0 : 0,
+                    minHeight: 4.5,
+                    backgroundColor: AppColors.partBorder,
+                    valueColor: AlwaysStoppedAnimation(totalColor),
                   ),
-                ],
+                ),
+                const SizedBox(height: 8),
+                Divider(height: 1, color: AppColors.partBorder),
+                const SizedBox(height: 8),
+                if (packages.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      quotaError ?? '暂无积分包明细 · 点击下方刷新获取',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: quotaError != null
+                            ? AppColors.removed
+                            : AppColors.textMuted,
+                      ),
+                    ),
+                  )
+                else
+                  Column(
+                    children: [
+                      for (var row = 0; row < packages.length; row += 2) ...[
+                        if (row > 0) const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(child: _quotaTile(packages[row])),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: row + 1 < packages.length
+                                  ? _quotaTile(packages[row + 1])
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
               ],
             ),
+          ),
           const SizedBox(height: 10),
-          Divider(height: 1, color: AppColors.partBorder),
-          const SizedBox(height: 8),
           Row(
             children: [
-              InkWell(
+              GestureDetector(
                 onTap: onProxy,
-                borderRadius: BorderRadius.circular(10),
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: hasProxy
-                        ? AppColors.accent.withValues(alpha: 0.12)
-                        : AppColors.surface,
-                    borderRadius: BorderRadius.circular(10),
+                    color: hasOwnProxy
+                        ? AppColors.accent.withValues(alpha: 0.14)
+                        : AppColors.bubbleFill,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: hasOwnProxy
+                          ? AppColors.accent.withValues(alpha: 0.45)
+                          : AppColors.partBorder,
+                      width: 0.75,
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1430,16 +1542,23 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                       Icon(
                         Icons.shield_outlined,
                         size: 13,
-                        color: hasProxy
+                        color: hasOwnProxy
                             ? AppColors.accent
                             : AppColors.textMuted,
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        ownProxy.isNotEmpty ? '专属代理' : '代理',
+                        hasOwnProxy
+                            ? _shortProxy(ownProxy)
+                            : globalProxy.trim().isNotEmpty
+                            ? '继承全局'
+                            : '独立代理',
                         style: TextStyle(
                           fontSize: 11.5,
-                          color: hasProxy
+                          fontWeight: hasOwnProxy
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: hasOwnProxy
                               ? AppColors.accent
                               : AppColors.textMuted,
                         ),
@@ -1448,6 +1567,57 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _formatSwitchTime(switchedMs),
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textFaint),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (!isActive)
+                BButton(
+                  label: '切换',
+                  icon: Icons.play_arrow_rounded,
+                  primary: true,
+                  busy: switching,
+                  onPressed: onSwitch,
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.check_circle_outline_rounded,
+                        size: 15,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '使用中',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               const Spacer(),
               if (!isAi)
                 IconButton(
@@ -1460,53 +1630,47 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                     size: 18,
                     color: account['checkedInToday'] == true
                         ? AppColors.added
-                        : null,
+                        : AppColors.textMuted,
                   ),
                   onPressed: onCheckin,
                 ),
-              IconButton(
-                tooltip: '备注与标签',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.edit_note_rounded, size: 19),
-                onPressed: onEdit,
-              ),
               IconButton(
                 tooltip: '刷新额度',
                 visualDensity: VisualDensity.compact,
                 icon: refreshing
                     ? SizedBox(
-                        width: 15,
-                        height: 15,
+                        width: 16,
+                        height: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           color: AppColors.accent,
                         ),
                       )
-                    : const Icon(Icons.refresh_rounded, size: 18),
+                    : Icon(
+                        Icons.refresh_rounded,
+                        size: 19,
+                        color: AppColors.textMuted,
+                      ),
                 onPressed: refreshing ? null : onRefresh,
               ),
               IconButton(
-                tooltip: isActive ? '当前使用中' : '切换到此账号',
+                tooltip: '编辑备注与标签',
                 visualDensity: VisualDensity.compact,
-                icon: switching
-                    ? const SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        isActive
-                            ? Icons.check_circle_rounded
-                            : Icons.swap_horiz_rounded,
-                        size: 19,
-                        color: isActive ? AppColors.added : null,
-                      ),
-                onPressed: isActive || switching ? null : onSwitch,
+                icon: Icon(
+                  Icons.edit_note_rounded,
+                  size: 20,
+                  color: AppColors.textMuted,
+                ),
+                onPressed: onEdit,
               ),
               IconButton(
-                tooltip: '删除',
+                tooltip: '删除账号',
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 19,
+                  color: AppColors.removed,
+                ),
                 onPressed: onDelete,
               ),
             ],
@@ -1520,11 +1684,13 @@ class _CodeBuddyAccountCard extends StatelessWidget {
     final pct = ((pkg['percentRemaining'] as num?)?.toInt() ?? 0).clamp(0, 100);
     final color = _quotaColor(pct);
     final expire = _formatExpire((pkg['expireAt'] as num?)?.toInt());
+    final rem = (pkg['remaining'] as num?) ?? 0;
+    final tot = (pkg['total'] as num?) ?? 0;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(10),
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(9),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1537,46 +1703,53 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w500,
-                    color: AppColors.textPrimary,
+                    color: AppColors.text,
                   ),
                 ),
               ),
+              const SizedBox(width: 4),
               Text(
                 '$pct%',
                 style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
                   color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 5),
           ClipRRect(
             borderRadius: BorderRadius.circular(3),
             child: LinearProgressIndicator(
               value: pct / 100,
-              minHeight: 4,
+              minHeight: 4.5,
+              backgroundColor: AppColors.partBorder,
               valueColor: AlwaysStoppedAnimation(color),
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Row(
             children: [
               Expanded(
                 child: Text(
-                  '${pkg['remaining']}/${pkg['total']}',
+                  '${_fmtNum(rem)}/${_fmtNum(tot)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 10.5, color: AppColors.textMuted),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: AppColors.textFaint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
               if (expire.isNotEmpty)
                 Text(
                   expire,
-                  style: TextStyle(fontSize: 10, color: AppColors.textMuted),
+                  style: TextStyle(fontSize: 10, color: AppColors.textFaint),
                 ),
             ],
           ),
@@ -1596,15 +1769,15 @@ class _Badge extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
     decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.14),
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: color.withValues(alpha: 0.4)),
+      color: color.withValues(alpha: MdTheme.dark ? 0.18 : 0.13),
+      borderRadius: BorderRadius.circular(7),
+      border: Border.all(color: color.withValues(alpha: 0.4), width: 0.6),
     ),
     child: Text(
       label,
       style: TextStyle(
         fontSize: 10.5,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
         color: color,
       ),
     ),

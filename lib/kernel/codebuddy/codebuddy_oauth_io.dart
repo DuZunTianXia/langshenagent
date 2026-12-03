@@ -107,6 +107,10 @@ Future<CodeBuddyOAuthPollResult> pollCodeBuddyOAuth(
       nickname: _nonEmpty(accData['nickname']),
       email: _nonEmpty(accData['email']) ?? _nonEmpty(accData['mail']),
       enterpriseName: _nonEmpty(accData['enterpriseName']),
+      enterpriseId:
+          _nonEmpty(accData['enterpriseId']) ??
+          _nonEmpty(accData['enterprise_id']) ??
+          _nonEmpty(accData['tenantId']),
       accessToken: accessToken,
       refreshToken:
           _nonEmpty(data['refreshToken']) ?? _nonEmpty(data['refresh_token']),

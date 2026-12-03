@@ -88,6 +88,8 @@ CodeBuddyQuotaSnapshot parseSummaryResponse(Map<String, Object?> resp) {
         ]) ??
         (totalVal - remainVal).clamp(0.0, double.infinity);
 
+    if (totalVal <= 0 && remainVal <= 0) continue;
+
     final code = _str(raw['PackageCode']) ?? _str(raw['packageCode']);
     final rawName = _str(raw['PackageName']) ?? _str(raw['packageName']);
     final name = resolveCodeBuddyPackageName(code, rawName);
@@ -174,7 +176,32 @@ Future<CodeBuddyAccount?> refreshCodeBuddyToken(
     final newToken = _str(data['accessToken']) ?? _str(data['access_token']);
     if (newToken == null) return null;
     final newRt = _str(data['refreshToken']) ?? _str(data['refresh_token']);
-    return account.copyWith(accessToken: newToken, refreshToken: newRt);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    int? normTs(Object? raw) {
+      if (raw is! num) return null;
+      final v = raw.toInt();
+      if (v <= 0) return null;
+      return v < 100000000000 ? v * 1000 : v;
+    }
+
+    final expiresAt =
+        normTs(data['expiresAt'] ?? data['expires_at']) ??
+        switch (data['expiresIn'] ?? data['expires_in']) {
+          final num secs => nowMs + secs.toInt() * 1000,
+          _ => null,
+        };
+    final refreshExpiresAt =
+        normTs(data['refreshExpiresAt'] ?? data['refresh_expires_at']) ??
+        switch (data['refreshExpiresIn'] ?? data['refresh_expires_in']) {
+          final num secs => nowMs + secs.toInt() * 1000,
+          _ => null,
+        };
+    return account.copyWith(
+      accessToken: newToken,
+      refreshToken: newRt,
+      expiresAt: expiresAt,
+      refreshExpiresAt: refreshExpiresAt,
+    );
   } on Object {
     return null;
   }

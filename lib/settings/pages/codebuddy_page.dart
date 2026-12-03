@@ -19,6 +19,8 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/editor_launcher.dart' show openExternal;
+import 'account_card_widgets.dart';
+import 'model_dialogs.dart';
 import 'settings_widgets.dart';
 
 enum _CbSort { quota, switched, name }
@@ -128,16 +130,29 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
         _store.setModels(res.models);
         final provider = await _ensureProvider();
         final byId = {for (final m in provider.models) m.id: m};
+        final seen = <String>{};
         final merged = <ProviderModel>[
           for (final m in res.models)
-            (byId[m.id] ??
-                    ProviderModel(
-                      id: m.id,
-                      label: m.name,
-                      enabled: true,
-                      images: true,
-                    ))
-                .copyWith(label: () => m.name),
+            () {
+              seen.add(m.id);
+              final existing = byId[m.id];
+              if (existing != null) {
+                return existing.copyWith(
+                  label: () => (existing.label?.trim().isNotEmpty ?? false)
+                      ? existing.label
+                      : m.name,
+                  missing: false,
+                );
+              }
+              return ProviderModel(
+                id: m.id,
+                label: m.name,
+                enabled: true,
+                images: true,
+              );
+            }(),
+          for (final m in provider.models)
+            if (m.custom && !seen.contains(m.id)) m,
         ];
         await widget.providers.save(provider.copyWith(models: merged));
         _toast('已从 CodeBuddy CLI 获取 ${res.models.length} 个模型');
@@ -149,6 +164,36 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     } finally {
       if (mounted) setState(() => _probingModels = false);
     }
+  }
+
+  Future<void> _editModel(ModelProvider provider, ProviderModel? model) async {
+    final edited = await showModelEditDialog(
+      context,
+      provider: provider,
+      model: model,
+    );
+    if (edited == null || !mounted) return;
+    await widget.providers.save(provider.withModel(edited));
+    _toast(
+      model == null
+          ? '已添加模型「${edited.displayName}」'
+          : '已更新模型「${edited.displayName}」配置',
+    );
+  }
+
+  Future<void> _deleteCustomModel(
+    ModelProvider provider,
+    ProviderModel model,
+  ) async {
+    await widget.providers.save(
+      provider.copyWith(
+        models: [
+          for (final m in provider.models)
+            if (m.id != model.id) m,
+        ],
+      ),
+    );
+    _toast('已删除自定义模型「${model.displayName}」');
   }
 
   Future<void> _installCli() async {
@@ -174,8 +219,9 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     );
     if (account == null || !mounted) return;
     _store.upsertAccount(account, activate: true);
-    _toast('已添加并切换到账号：${account.displayName}');
-    unawaited(_refreshOne(account));
+    final saved = _store.activeAccount ?? account;
+    _toast('已添加并切换到账号：${saved.displayName}');
+    unawaited(_refreshOne(saved));
   }
 
   Future<void> _openJsonImport() async {
@@ -191,9 +237,10 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     );
   }
 
-  Future<void> _exportJson() async {
-    await Clipboard.setData(ClipboardData(text: _store.exportJson()));
-    _toast('已复制 ${_store.accounts.length} 个账号的 JSON 到剪贴板');
+  Future<void> _exportJson({Set<String>? ids}) async {
+    final count = ids?.length ?? _store.accounts.length;
+    await Clipboard.setData(ClipboardData(text: _store.exportJson(ids: ids)));
+    _toast('已复制 $count 个账号的 JSON 到剪贴板');
   }
 
   Future<void> _refreshOne(CodeBuddyAccount account) async {
@@ -389,6 +436,62 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     }
   }
 
+  Future<bool> _confirmDelete({
+    required String title,
+    required String message,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => _CodeBuddyModalDialog(
+        title: title,
+        width: 380,
+        body: Text(
+          message,
+          style: SettingsText.description.copyWith(
+            fontSize: 12.5,
+            color: SettingsColors.textSecondary,
+          ),
+        ),
+        actions: [
+          IdeButton(
+            label: '取消',
+            secondary: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          IdeButton(
+            label: '删除',
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true && mounted;
+  }
+
+  Future<void> _removeAccount(CodeBuddyAccount account) async {
+    final ok = await _confirmDelete(
+      title: '删除账号',
+      message: '确定要删除账号「${account.displayName}」吗？该账号保存的本地凭据、备注与积分缓存将被移除，无法撤销。',
+    );
+    if (!ok) return;
+    _store.remove(account.id);
+    setState(() => _selectedIds.remove(account.id));
+    _toast('已删除「${account.displayName}」');
+  }
+
+  Future<void> _removeSelected() async {
+    if (_selectedIds.isEmpty) return;
+    final ids = {..._selectedIds};
+    final ok = await _confirmDelete(
+      title: '批量删除账号',
+      message: '确定要删除选中的 ${ids.length} 个账号吗？删除后本地保存的凭据与备注无法恢复。',
+    );
+    if (!ok) return;
+    _store.removeMany(ids);
+    setState(() => _selectedIds.clear());
+    _toast('已批量删除 ${ids.length} 个账号');
+  }
+
   List<CodeBuddyAccount> _filteredAccounts() {
     final needle = _searchController.text.trim().toLowerCase();
     final list = [
@@ -405,9 +508,15 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     ];
     list.sort((a, b) {
       final cmp = switch (_sort) {
-        _CbSort.quota => (a.quota?.percentRemaining ?? -1).compareTo(
-          b.quota?.percentRemaining ?? -1,
-        ),
+        _CbSort.quota => () {
+          final remA = a.quota == null ? -1.0 : a.quota!.effectiveRemaining;
+          final remB = b.quota == null ? -1.0 : b.quota!.effectiveRemaining;
+          final byRem = remA.compareTo(remB);
+          if (byRem != 0) return byRem;
+          return (a.quota?.percentRemaining ?? -1).compareTo(
+            b.quota?.percentRemaining ?? -1,
+          );
+        }(),
         _CbSort.switched => (a.lastSwitchedAt ?? 0).compareTo(
           b.lastSwitchedAt ?? 0,
         ),
@@ -496,9 +605,7 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
               if (visible.isEmpty)
                 _emptyState(all.isEmpty)
               else if (_gridView)
-                Wrap(
-                  spacing: 14,
-                  runSpacing: 14,
+                AccountCardGrid(
                   children: [
                     for (final acc in visible)
                       _accountCard(acc, acc.id == activeId),
@@ -520,6 +627,14 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                     ],
                   ),
                 ),
+
+              if (visible.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '显示 1-${visible.length} 条，共 ${all.length} 条账号',
+                  style: SettingsText.description,
+                ),
+              ],
             ],
           ),
         );
@@ -775,6 +890,15 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                   ),
                 ),
               ],
+              IdeButton(
+                label: '添加模型',
+                icon: Codicons.add,
+                secondary: true,
+                onPressed: () async {
+                  final p = await _ensureProvider();
+                  if (mounted) await _editModel(p, null);
+                },
+              ),
             ],
           ),
           if (provider != null && models.isNotEmpty) ...[
@@ -784,17 +908,17 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
               runSpacing: 6,
               children: [
                 for (final model in models)
-                  FilterChip(
-                    selected: model.enabled,
-                    label: Text(
-                      model.displayName,
-                      style: SettingsText.description.copyWith(fontSize: 11.5),
-                    ),
-                    onSelected: (value) => unawaited(
+                  AccountModelChip(
+                    model: model,
+                    onToggle: (value) => unawaited(
                       widget.providers.save(
                         provider.withModel(model.copyWith(enabled: value)),
                       ),
                     ),
+                    onEdit: () => unawaited(_editModel(provider, model)),
+                    onDelete: model.custom
+                        ? () => unawaited(_deleteCustomModel(provider, model))
+                        : null,
                   ),
               ],
             ),
@@ -891,93 +1015,103 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     List<String> allTags,
   ) {
     final accent = themeColors['focusBorder'];
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (visible.isNotEmpty)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 18,
-                height: 18,
-                child: Checkbox(
-                  value: allSelected,
-                  onChanged: (v) => setState(() {
-                    if (v == true) {
-                      _selectedIds.addAll(visible.map((e) => e.id));
-                    } else {
-                      _selectedIds.clear();
-                    }
-                  }),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: SettingsColors.card,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: SettingsColors.stroke),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (visible.isNotEmpty)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: Checkbox(
+                    value: allSelected,
+                    onChanged: (v) => setState(() {
+                      if (v == true) {
+                        _selectedIds.addAll(visible.map((e) => e.id));
+                      } else {
+                        _selectedIds.clear();
+                      }
+                    }),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                _selectedIds.isEmpty ? '全选' : '已选 ${_selectedIds.length}',
-                style: SettingsText.description.copyWith(fontSize: 12),
-              ),
-            ],
-          ),
-        if (_selectedIds.isNotEmpty) ...[
-          IdeButton(
-            label: '刷新所选',
-            secondary: true,
-            onPressed: () {
-              final targets = [
-                for (final a in _store.accounts)
-                  if (_selectedIds.contains(a.id)) a,
-              ];
-              unawaited(_refreshMany(targets));
-            },
-          ),
-          IdeButton(
-            label: '删除所选',
-            secondary: true,
-            onPressed: () {
-              _store.removeMany(_selectedIds);
-              setState(() => _selectedIds.clear());
-            },
-          ),
-        ],
-        _filterPill(
-          '全部 (${_store.accounts.length})',
-          _filterVariant == null && _filterTag == null,
-          accent,
-          () => setState(() {
-            _filterVariant = null;
-            _filterTag = null;
-          }),
-        ),
-        _filterPill(
-          '国内版 CN',
-          _filterVariant == 'cn',
-          accent,
-          () => setState(
-            () => _filterVariant = _filterVariant == 'cn' ? null : 'cn',
-          ),
-        ),
-        _filterPill(
-          '国际版 AI',
-          _filterVariant == 'ai',
-          accent,
-          () => setState(
-            () => _filterVariant = _filterVariant == 'ai' ? null : 'ai',
-          ),
-        ),
-        for (final tag in allTags)
+                const SizedBox(width: 6),
+                Text(
+                  _selectedIds.isEmpty ? '全选' : '已选 ${_selectedIds.length}',
+                  style: SettingsText.description.copyWith(fontSize: 12),
+                ),
+              ],
+            ),
+          if (_selectedIds.isNotEmpty) ...[
+            IdeButton(
+              label: '刷新所选',
+              secondary: true,
+              onPressed: () {
+                final targets = [
+                  for (final a in _store.accounts)
+                    if (_selectedIds.contains(a.id)) a,
+                ];
+                unawaited(_refreshMany(targets));
+              },
+            ),
+            IdeButton(
+              label: '导出所选 (${_selectedIds.length})',
+              secondary: true,
+              onPressed: () => unawaited(_exportJson(ids: {..._selectedIds})),
+            ),
+            IdeButton(
+              label: '删除所选',
+              secondary: true,
+              onPressed: () => unawaited(_removeSelected()),
+            ),
+          ],
           _filterPill(
-            '#$tag',
-            _filterTag == tag,
+            '全部 (${_store.accounts.length})',
+            _filterVariant == null && _filterTag == null,
             accent,
-            () => setState(() => _filterTag = _filterTag == tag ? null : tag),
+            () => setState(() {
+              _filterVariant = null;
+              _filterTag = null;
+            }),
           ),
-        const SizedBox(width: 8),
-        _sortPill('按配额', _CbSort.quota, accent),
-        _sortPill('按切换时间', _CbSort.switched, accent),
-      ],
+          _filterPill(
+            '国内版 CN',
+            _filterVariant == 'cn',
+            accent,
+            () => setState(
+              () => _filterVariant = _filterVariant == 'cn' ? null : 'cn',
+            ),
+          ),
+          _filterPill(
+            '国际版 AI',
+            _filterVariant == 'ai',
+            accent,
+            () => setState(
+              () => _filterVariant = _filterVariant == 'ai' ? null : 'ai',
+            ),
+          ),
+          for (final tag in allTags)
+            _filterPill(
+              '#$tag',
+              _filterTag == tag,
+              accent,
+              () => setState(() => _filterTag = _filterTag == tag ? null : tag),
+            ),
+          const SizedBox(width: 8),
+          _sortPill('按积分', _CbSort.quota, accent),
+          _sortPill('按切换时间', _CbSort.switched, accent),
+        ],
+      ),
     );
   }
 
@@ -1064,459 +1198,226 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     ),
   );
 
-  // --- Account Card (1:1 Antigravity Cockpit Tools style) -------------------
+  // --- Account Card (unified shared AccountCardFrame) -----------------------
 
   Widget _accountCard(CodeBuddyAccount account, bool isActive) {
     final accent = themeColors['focusBorder'];
     final selected = _selectedIds.contains(account.id);
     final refreshing = _refreshingIds.contains(account.id);
+    final hasOwnProxy = account.proxy?.trim().isNotEmpty ?? false;
     final hasProxy =
-        (account.proxy?.trim().isNotEmpty ?? false) ||
-        (_store.globalProxy?.trim().isNotEmpty ?? false);
+        hasOwnProxy || (_store.globalProxy?.trim().isNotEmpty ?? false);
     final isAi = account.variant == CodeBuddyVariant.ai;
 
-    return Container(
-      width: 318,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: SettingsColors.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isActive ? accent : SettingsColors.stroke,
-          width: isActive ? 1.5 : 1,
+    return AccountCardFrame(
+      isActive: isActive,
+      selected: selected,
+      onSelectedChanged: (v) => setState(() {
+        if (v) {
+          _selectedIds.add(account.id);
+        } else {
+          _selectedIds.remove(account.id);
+        }
+      }),
+      displayName: _displayName(account),
+      nameTooltip: _privacyMode ? '已开启隐私遮罩' : account.displayName,
+      badges: [
+        if (isActive) AccountCardBadge(label: '当前', color: AppColors.added),
+        if (account.checkedInToday)
+          AccountCardBadge(label: '已签到', color: AppColors.added),
+        AccountCardBadge(label: isAi ? 'AI' : 'CN', color: accent),
+      ],
+      tags: account.tags,
+      note: account.note,
+      onEditMeta: () => unawaited(_editMeta(account)),
+      quotaPanel: _quotaGrid(account, refreshing),
+      switchTimeText: '切换时间: ${_formatDateTime(account.lastSwitchedAt)}',
+      hasProxy: hasProxy,
+      hasOwnProxy: hasOwnProxy,
+      proxyTooltip: hasOwnProxy
+          ? '账号专属代理：${account.proxy}'
+          : (_store.globalProxy?.isNotEmpty == true
+                ? '继承全局独立代理：${_store.globalProxy}'
+                : '点击设置该账号独立代理'),
+      onEditProxy: () => unawaited(_editProxy(account)),
+      actions: [
+        if (!isAi)
+          AccountCardActionIcon(
+            icon: Codicons.calendar,
+            tooltip: account.checkedInToday ? '今日已签到' : '每日签到',
+            color: account.checkedInToday ? AppColors.added : null,
+            spinning: _checkingInIds.contains(account.id),
+            onTap: _checkingInIds.contains(account.id)
+                ? null
+                : () => unawaited(_checkinOne(account)),
+          ),
+        AccountCardActionIcon(
+          icon: Codicons.tag,
+          tooltip: '编辑备注与标签',
+          onTap: () => unawaited(_editMeta(account)),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header: Checkbox + Name/Email + 当前 + 国内版/国际版
-          Row(
-            children: [
-              SizedBox(
-                width: 18,
-                height: 18,
-                child: Checkbox(
-                  value: selected,
-                  onChanged: (v) => setState(() {
-                    if (v == true) {
-                      _selectedIds.add(account.id);
-                    } else {
-                      _selectedIds.remove(account.id);
-                    }
-                  }),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Tooltip(
-                  message: _privacyMode ? '已开启隐私遮罩' : account.displayName,
-                  child: Text(
-                    _displayName(account),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.label.copyWith(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ),
-              if (isActive) ...[
-                const SizedBox(width: 6),
-                _badge('当前', AppColors.added),
-              ],
-              if (account.checkedInToday) ...[
-                const SizedBox(width: 5),
-                _badge('已签到', AppColors.added),
-              ],
-              const SizedBox(width: 5),
-              _badge(isAi ? 'AI' : 'CN', accent),
-            ],
-          ),
-          const SizedBox(height: 10),
-
-          // Note & Tags row
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => unawaited(_editMeta(account)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Codicons.note, size: 11, color: accent),
-                      const SizedBox(width: 4),
-                      Text(
-                        '账号备注',
-                        style: SettingsText.description.copyWith(
-                          fontSize: 11,
-                          color: accent,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              for (final tag in account.tags)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.code,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: SettingsColors.stroke),
-                  ),
-                  child: Text(
-                    tag,
-                    style: SettingsText.description.copyWith(fontSize: 11),
-                  ),
-                ),
-            ],
-          ),
-          if (account.note != null && account.note!.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              account.note!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: SettingsText.description.copyWith(
-                fontSize: 12,
-                color: SettingsColors.textSecondary,
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 10),
-
-          // 2x2 Quota Progress Grid (matching Antigravity _quotaGrid)
-          _quotaGrid(account, refreshing),
-
-          const SizedBox(height: 10),
-
-          // Switch timestamp
-          Row(
-            children: [
-              Icon(
-                Codicons.history,
-                size: 12,
-                color: SettingsColors.textQuaternary,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '切换时间: ${_formatDateTime(account.lastSwitchedAt)}',
-                style: SettingsText.description.copyWith(
-                  fontSize: 11.5,
-                  color: SettingsColors.textTertiary,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-          Divider(height: 1, color: SettingsColors.divider),
-          const SizedBox(height: 8),
-
-          // Bottom action bar: 代理 pill + icon buttons
-          Row(
-            children: [
-              Tooltip(
-                message: account.proxy?.isNotEmpty == true
-                    ? '账号专属代理：${account.proxy}'
-                    : (_store.globalProxy?.isNotEmpty == true
-                          ? '继承全局独立代理：${_store.globalProxy}'
-                          : '点击设置该账号独立代理'),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => unawaited(_editProxy(account)),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: hasProxy
-                          ? accent.withValues(alpha: 0.12)
-                          : AppColors.code,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: hasProxy
-                            ? accent.withValues(alpha: 0.45)
-                            : SettingsColors.stroke,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Codicons.shield,
-                          size: 12,
-                          color: hasProxy
-                              ? accent
-                              : SettingsColors.textSecondary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          account.proxy?.isNotEmpty == true ? '专属代理' : '代理',
-                          style: SettingsText.description.copyWith(
-                            fontSize: 11.5,
-                            color: hasProxy
-                                ? accent
-                                : SettingsColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const Spacer(),
-              if (!isAi)
-                _cardActionIcon(
-                  icon: Codicons.calendar,
-                  tooltip: account.checkedInToday ? '今日已签到' : '每日签到',
-                  color: account.checkedInToday ? AppColors.added : null,
-                  spinning: _checkingInIds.contains(account.id),
-                  onTap: () => unawaited(_checkinOne(account)),
-                ),
-              _cardActionIcon(
-                icon: Codicons.tag,
-                tooltip: '编辑备注与标签',
-                onTap: () => unawaited(_editMeta(account)),
-              ),
-              _cardActionIcon(
-                icon: Codicons.refresh,
-                tooltip: '刷新积分额度',
-                spinning: refreshing,
-                onTap: () => unawaited(_refreshOne(account)),
-              ),
-              _cardActionIcon(
-                icon: isActive ? Codicons.check : Codicons.arrowSwap,
-                tooltip: isActive ? '当前使用中' : '切换到此账号',
-                color: isActive ? AppColors.added : null,
-                onTap: isActive ? null : () => _store.setActive(account.id),
-              ),
-              _cardActionIcon(
-                icon: Codicons.trash,
-                tooltip: '删除账号',
-                onTap: () => _store.remove(account.id),
-              ),
-            ],
-          ),
-        ],
-      ),
+        AccountCardActionIcon(
+          icon: isActive ? Codicons.check : Codicons.play,
+          tooltip: isActive ? '当前已激活' : '切换到此账号',
+          color: isActive ? AppColors.added : accent,
+          onTap: isActive ? null : () => _store.setActive(account.id),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.refresh,
+          tooltip: '刷新积分额度',
+          spinning: refreshing,
+          onTap: refreshing ? null : () => unawaited(_refreshOne(account)),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.cloudUpload,
+          tooltip: '导出此账号 JSON',
+          onTap: () => unawaited(_exportJson(ids: {account.id})),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.trash,
+          tooltip: '删除账号',
+          color: themeColors['errorForeground'],
+          onTap: () => unawaited(_removeAccount(account)),
+        ),
+      ],
     );
   }
 
   Widget _quotaGrid(CodeBuddyAccount account, bool refreshing) {
     final quota = account.quota;
     final packages = quota?.packages ?? const <CodeBuddyCreditPackage>[];
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: AppColors.code,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: SettingsColors.divider),
-      ),
-      child: packages.isEmpty
-          ? SizedBox(
-              height: 64,
-              child: Center(
-                child: Text(
-                  refreshing
-                      ? '正在拉取积分额度…'
-                      : (quota?.error ?? '暂无配额缓存 · 点击下方 ↻ 刷新'),
-                  style: SettingsText.description.copyWith(
-                    fontSize: 11.5,
-                    color: quota?.error != null
-                        ? AppColors.removed
-                        : SettingsColors.textSecondary,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            )
-          : Column(
-              children: [
-                for (var row = 0; row < packages.length; row += 2) ...[
-                  if (row > 0) const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(child: _quotaTile(packages[row])),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: row + 1 < packages.length
-                            ? _quotaTile(packages[row + 1])
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
+    final hasTotals =
+        quota != null && (quota.effectiveTotal > 0 || quota.error == null);
+    final summary = AccountQuotaSummaryData(
+      label: '当前总积分',
+      valueText: hasTotals
+          ? '${formatAccountCredits(quota.effectiveRemaining)} / ${formatAccountCredits(quota.effectiveTotal)}'
+          : '--',
+      secondaryText: hasTotals ? '${quota.percentRemaining}%' : null,
+      percent: hasTotals ? quota.percentRemaining : null,
     );
-  }
 
-  Widget _quotaTile(CodeBuddyCreditPackage pkg) {
-    final pct = pkg.percentRemaining.clamp(0, 100);
-    final Color barColor;
-    final Color? bgTint;
-    if (pct < 30) {
-      barColor = themeColors['errorForeground'];
-      bgTint = barColor.withValues(alpha: 0.08);
-    } else if (pct < 60) {
-      barColor = const Color(0xFFD97706);
-      bgTint = null;
-    } else {
-      barColor = AppColors.added;
-      bgTint = null;
-    }
-    final countdown = _formatCountdown(pkg.expireAt);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: bgTint ?? Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  pkg.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: SettingsText.description.copyWith(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: SettingsColors.textPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                '$pct%',
-                style: SettingsText.description.copyWith(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: barColor,
-                ),
-              ),
-            ],
+    return AccountQuotaPanel(
+      summary: summary,
+      tiles: [
+        for (final pkg in packages)
+          AccountQuotaTileData(
+            label: pkg.displayName,
+            percent: pkg.percentRemaining,
+            subtitle:
+                '${formatAccountCredits(pkg.remaining)}/${formatAccountCredits(pkg.total)}',
+            trailingSubtitle: _formatCountdown(pkg.expireAt),
           ),
-          const SizedBox(height: 4),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: pct / 100,
-              minHeight: 4,
-              backgroundColor: SettingsColors.stroke,
-              valueColor: AlwaysStoppedAnimation(barColor),
-            ),
-          ),
-          const SizedBox(height: 3),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${_fmtNum(pkg.remaining)}/${_fmtNum(pkg.total)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: SettingsText.description.copyWith(
-                    fontSize: 10.5,
-                    color: SettingsColors.textTertiary,
-                  ),
-                ),
-              ),
-              if (countdown.isNotEmpty)
-                Text(
-                  countdown,
-                  style: SettingsText.description.copyWith(
-                    fontSize: 10,
-                    color: SettingsColors.textQuaternary,
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
+      ],
+      emptyText: refreshing
+          ? '正在拉取积分额度…'
+          : (quota?.error ?? '暂无积分包明细 · 点击下方 ↻ 刷新'),
+      isError: !refreshing && quota?.error != null,
     );
   }
 
   Widget _accountListRow(CodeBuddyAccount account, bool isActive) {
     final accent = themeColors['focusBorder'];
     final refreshing = _refreshingIds.contains(account.id);
-    final quotaText = account.quota == null
-        ? '未查询额度'
-        : '剩余 ${_fmtNum(account.quota!.remaining)}/${_fmtNum(account.quota!.total)}';
+    final isAi = account.variant == CodeBuddyVariant.ai;
+    final quota = account.quota;
+    final quotaText = quota == null
+        ? (account.note ?? '未查询额度')
+        : (quota.error != null && quota.effectiveTotal <= 0)
+        ? quota.error!
+        : '当前总积分 ${formatAccountCredits(quota.effectiveRemaining)}/${formatAccountCredits(quota.effectiveTotal)} (${quota.percentRemaining}%)';
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
+          SizedBox(
+            width: 18,
+            height: 18,
+            child: Checkbox(
+              value: _selectedIds.contains(account.id),
+              onChanged: (v) => setState(() {
+                if (v == true) {
+                  _selectedIds.add(account.id);
+                } else {
+                  _selectedIds.remove(account.id);
+                }
+              }),
+            ),
+          ),
+          const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            flex: 3,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Text(
-                      _displayName(account),
-                      style: SettingsText.label.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                Flexible(
+                  child: Text(
+                    _displayName(account),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SettingsText.label.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
-                    const SizedBox(width: 6),
-                    _badge(
-                      account.variant == CodeBuddyVariant.ai ? 'AI' : 'CN',
-                      accent,
-                    ),
-                    if (isActive) ...[
-                      const SizedBox(width: 6),
-                      _badge('当前', AppColors.added),
-                    ],
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  quotaText,
-                  style: SettingsText.description.copyWith(fontSize: 11.5),
-                ),
+                if (isActive) ...[
+                  const SizedBox(width: 6),
+                  AccountCardBadge(label: '当前', color: AppColors.added),
+                ],
+                if (account.checkedInToday) ...[
+                  const SizedBox(width: 5),
+                  AccountCardBadge(label: '已签到', color: AppColors.added),
+                ],
+                const SizedBox(width: 5),
+                AccountCardBadge(label: isAi ? 'AI' : 'CN', color: accent),
               ],
             ),
           ),
-          _cardActionIcon(
+          Expanded(
+            flex: 2,
+            child: Text(
+              quotaText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: SettingsText.description.copyWith(
+                fontSize: 11.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          AccountCardActionIcon(
+            icon: Codicons.shield,
+            tooltip: '独立代理',
+            color: account.proxy?.isNotEmpty == true ? accent : null,
+            onTap: () => unawaited(_editProxy(account)),
+          ),
+          if (!isAi)
+            AccountCardActionIcon(
+              icon: Codicons.calendar,
+              tooltip: account.checkedInToday ? '今日已签到' : '每日签到',
+              color: account.checkedInToday ? AppColors.added : null,
+              spinning: _checkingInIds.contains(account.id),
+              onTap: _checkingInIds.contains(account.id)
+                  ? null
+                  : () => unawaited(_checkinOne(account)),
+            ),
+          AccountCardActionIcon(
+            icon: isActive ? Codicons.check : Codicons.play,
+            tooltip: isActive ? '当前已激活' : '切换账号',
+            color: isActive ? AppColors.added : accent,
+            onTap: isActive ? null : () => _store.setActive(account.id),
+          ),
+          AccountCardActionIcon(
             icon: Codicons.refresh,
-            tooltip: '刷新额度',
+            tooltip: '刷新积分额度',
             spinning: refreshing,
-            onTap: () => unawaited(_refreshOne(account)),
+            onTap: refreshing ? null : () => unawaited(_refreshOne(account)),
           ),
-          const SizedBox(width: 4),
-          IdeButton(
-            label: isActive ? '使用中' : '切换',
-            secondary: !isActive,
-            onPressed: isActive ? null : () => _store.setActive(account.id),
-          ),
-          const SizedBox(width: 4),
-          _cardActionIcon(
+          AccountCardActionIcon(
             icon: Codicons.trash,
             tooltip: '删除',
-            onTap: () => _store.remove(account.id),
+            color: themeColors['errorForeground'],
+            onTap: () => unawaited(_removeAccount(account)),
           ),
         ],
       ),
@@ -1554,50 +1455,8 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     ),
   );
 
-  Widget _badge(String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.14),
-      borderRadius: BorderRadius.circular(10),
-      border: Border.all(color: color.withValues(alpha: 0.4)),
-    ),
-    child: Text(
-      text,
-      style: SettingsText.description.copyWith(
-        fontSize: 10.5,
-        fontWeight: FontWeight.w600,
-        color: color,
-      ),
-    ),
-  );
-
-  Widget _cardActionIcon({
-    required IconData icon,
-    required String tooltip,
-    VoidCallback? onTap,
-    Color? color,
-    bool spinning = false,
-  }) {
-    final child = Icon(
-      icon,
-      size: 14,
-      color: color ?? SettingsColors.textSecondary,
-    );
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: spinning ? IdeSpinning(child) : child,
-        ),
-      ),
-    );
-  }
-
-  String _fmtNum(double v) =>
-      v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+  Widget _badge(String text, Color color) =>
+      AccountCardBadge(label: text, color: color);
 }
 
 class _MetaDialog extends StatefulWidget {

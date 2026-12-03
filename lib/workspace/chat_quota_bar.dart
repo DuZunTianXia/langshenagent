@@ -1276,15 +1276,14 @@ class _CodeBuddyQuotaPillState extends State<_CodeBuddyQuotaPill> {
     final String label;
     if (account == null) {
       label = l10n.quotaBarNone;
-    } else if (quota == null) {
+    } else if (quota == null ||
+        (quota.error != null && quota.effectiveTotal <= 0)) {
       label = '${account.displayName} · ${l10n.modelsAccountQuotaUnknown}';
-    } else if (packages.isNotEmpty) {
-      label = [
-        for (final pkg in packages.take(2))
-          '${pkg.displayName} ${pkg.percentRemaining}%',
-      ].join(' · ');
+    } else if (quota.effectiveTotal > 0 || packages.isNotEmpty) {
+      label =
+          '总积分 ${formatCodeBuddyCredits(quota.effectiveRemaining)}/${formatCodeBuddyCredits(quota.effectiveTotal)} (${quota.percentRemaining}%)';
     } else {
-      label = '积分 ${quota.percentRemaining}%';
+      label = '总积分 ${quota.percentRemaining}%';
     }
 
     final color = warn ? AppColors.caution : AppColors.textFaint;
@@ -1539,7 +1538,38 @@ class _CodeBuddyQuotaPanel extends StatelessWidget {
                                       l10n.modelsAccountQuotaUnknown,
                                       style: faint,
                                     )
+                                  else if (quota.error != null &&
+                                      quota.effectiveTotal <= 0)
+                                    Text(
+                                      quota.error!,
+                                      style: faint.copyWith(
+                                        color: themeColors['errorForeground'],
+                                      ),
+                                    )
                                   else ...[
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        top: 4,
+                                        bottom: 2,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Text('当前总积分', style: faint),
+                                          const Spacer(),
+                                          Text(
+                                            '${formatCodeBuddyCredits(quota.effectiveRemaining)} / ${formatCodeBuddyCredits(quota.effectiveTotal)} (${quota.percentRemaining}%)',
+                                            style: TextStyle(
+                                              color: AppColors.text,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                     for (final pkg in quota.packages)
                                       _QuotaBarLine(
                                         name: pkg.displayName,

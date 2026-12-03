@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:bao_agent/bao_agent.dart' show SessionStore;
 import 'package:bao_remote/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:langshenagent/chat/chat_models.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_translator.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_transport.dart';
+import 'package:langshenagent/kernel/codebuddy/codebuddy_process_io.dart';
 import 'package:langshenagent/kernel/codebuddy/codebuddy_transport_io.dart';
+import 'package:langshenagent/kernel/kernel_event.dart';
 
 class _FakeAcpTransport implements AcpTransport {
   final StreamController<Map<String, Object?>> _incoming =
@@ -1439,4 +1442,729 @@ void main() {
     await sub.cancel();
     transport.close();
   });
+
+  test('CodeBuddyTransport handles stopReason=error, real prompt usage, and List /compact ordering', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final sentPrompts = <List<Object?>>[];
+    var turn = 0;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-err-usage-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        turn++;
+        sentPrompts.add((msg['params'] as Map)['prompt'] as List<Object?>);
+        if (turn == 1) {
+          acp.respond(id, {
+            'stopReason': 'error',
+            'error': {'message': 'tool loop detected'},
+          });
+        } else {
+          acp.respond(id, {
+            'stopReason': 'end_turn',
+            'usage': {
+              'inputTokens': 1234,
+              'outputTokens': 567,
+              'cachedReadTokens': 890,
+              'cachedWriteTokens': 12,
+            },
+          });
+        }
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Turn 1: stopReason == 'error' surfaces as is_error: true.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-err',
+      'message': {'role': 'user', 'content': 'cause loop'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final firstResult = events.firstWhere((e) => e['type'] == 'result');
+    expect(firstResult['is_error'], isTrue);
+    expect(firstResult['stop_reason'], 'error');
+    expect(firstResult['result'], 'tool loop detected');
+
+    // Turn 2: /compact in List content block emits compacting status, keeps
+    // /compact first, and reports real usage tokens.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-compact',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': '<system-reminder>note</system-reminder>'},
+          {'type': 'text', 'text': '/compact'},
+        ],
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect((sentPrompts[1].first as Map)['text'], '/compact');
+    final statuses = events
+        .where((e) => e['type'] == 'system' && e['subtype'] == 'status')
+        .map((e) => e['status'])
+        .toList();
+    expect(statuses, ['compacting', null]);
+    final results = events.where((e) => e['type'] == 'result').toList();
+    final usage = results[1]['usage'] as Map;
+    expect(usage['input_tokens'], 1234);
+    expect(usage['output_tokens'], 567);
+    expect(usage['cache_read_input_tokens'], 890);
+    expect(usage['cache_creation_input_tokens'], 12);
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport hides isCompactInternal chunks, nests subagent parentToolCallId, and ignores raw TodoWrite tool_call', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final store = SessionStore(sessionId: 'sess-subagent', cwd: '/tmp/proj');
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-sub-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        // 1. Internal auto-compaction chunk should NOT leak into chat text.
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'INTERNAL COMPACT SUMMARY'},
+            '_meta': {'codebuddy.ai/isCompactInternal': true},
+          },
+        });
+        // 2. Raw TodoWrite tool_call (no function_call_result) should be ignored.
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-raw-todo',
+            'kind': 'think',
+            'title': 'Update TODOs',
+            '_meta': {'codebuddy.ai/toolName': 'TodoWrite'},
+          },
+        });
+        // 3. Parent Agent tool_call + child Read tool_call + child text chunk.
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-parent-agent',
+            'kind': 'other',
+            'title': 'Explorer',
+            'rawInput': {'description': 'Explore', 'prompt': 'Read main'},
+            '_meta': {'codebuddy.ai/toolName': 'Agent'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-child-read',
+            'kind': 'read',
+            'title': 'Read main.dart',
+            'rawInput': {'file_path': '/tmp/main.dart'},
+            '_meta': {
+              'codebuddy.ai/toolName': 'Read',
+              'codebuddy.ai/parentToolCallId': 'call-parent-agent',
+            },
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-child-read',
+            'status': 'completed',
+            'rawOutput': {'text': 'void main() {}'},
+            '_meta': {
+              'codebuddy.ai/toolName': 'Read',
+              'codebuddy.ai/parentToolCallId': 'call-parent-agent',
+            },
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Subagent answer'},
+            '_meta': {'codebuddy.ai/parentToolCallId': 'call-parent-agent'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-parent-agent',
+            'status': 'completed',
+            'rawOutput': {'text': 'Subagent answer'},
+            '_meta': {'codebuddy.ai/toolName': 'Agent'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-sub-1',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Main reply'},
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+      sessionStore: store,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-sub',
+      'message': {'role': 'user', 'content': 'explore'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    // Compacting status toggled on and off, and internal summary never leaked.
+    final statuses = events
+        .where((e) => e['type'] == 'system' && e['subtype'] == 'status')
+        .map((e) => e['status'])
+        .toList();
+    expect(statuses, ['compacting', null]);
+    expect(events.toString(), isNot(contains('INTERNAL COMPACT SUMMARY')));
+
+    // Raw TodoWrite never emitted or settled as an error.
+    expect(events.toString(), isNot(contains('call-raw-todo')));
+
+    // Child Read tool_use, child Read tool_result, and child text all carry parent_tool_use_id.
+    final childToolUse = events.firstWhere(
+      (e) =>
+          e['type'] == 'assistant' &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['id'] == 'call-child-read',
+          ),
+    );
+    expect(childToolUse['parent_tool_use_id'], 'call-parent-agent');
+
+    final childToolResult = events.firstWhere(
+      (e) =>
+          e['type'] == 'user' &&
+          ((e['message'] as Map)['content'] is List) &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['tool_use_id'] == 'call-child-read',
+          ),
+    );
+    expect(childToolResult['parent_tool_use_id'], 'call-parent-agent');
+
+    final childAssistantText = events.firstWhere(
+      (e) =>
+          e['type'] == 'assistant' &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['text'] == 'Subagent answer',
+          ),
+    );
+    expect(childAssistantText['parent_tool_use_id'], 'call-parent-agent');
+
+    // Main reply stays top-level (parent_tool_use_id: null).
+    final mainReply = events.firstWhere(
+      (e) =>
+          e['type'] == 'assistant' &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['text'] == 'Main reply',
+          ),
+    );
+    expect(mainReply['parent_tool_use_id'], isNull);
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport keeps unsigned thinking out of SessionStore and sanitizes non-Claude toolCallIds', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final store = SessionStore(sessionId: 'sess-claude-compat', cwd: '/tmp/proj');
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-compat-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        acp.notify('session/update', {
+          'sessionId': 'cb-compat-1',
+          'update': {
+            'sessionUpdate': 'agent_thought_chunk',
+            'content': {'type': 'text', 'text': 'internal reasoning'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-compat-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'mcp:server/call.1',
+            'kind': 'read',
+            'title': 'Read a.dart',
+            'rawInput': {'file_path': '/tmp/a.dart'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-compat-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'mcp:server/call.1',
+            'status': 'completed',
+            'rawOutput': {'text': 'ok'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-compat-1',
+          'update': {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Final answer'},
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+      sessionStore: store,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-compat',
+      'message': {'role': 'user', 'content': 'check'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    // Thinking was emitted live to the UI...
+    expect(
+      events.any(
+        (e) =>
+            e['type'] == 'assistant' &&
+            ((e['message'] as Map)['content'] as List).any(
+              (b) => b is Map && b['type'] == 'thinking',
+            ),
+      ),
+      isTrue,
+    );
+    // ...but NOT written to SessionStore (would 400 on Anthropic API).
+    expect(store.chain.toString(), isNot(contains('internal reasoning')));
+    expect(store.chain.toString(), contains('Final answer'));
+
+    // Tool call ID sanitized for Anthropic API compatibility (`^[A-Za-z0-9_-]+$`).
+    final toolUseIds = [
+      for (final entry in store.chain)
+        if (entry['type'] == 'assistant')
+          for (final b in ((entry['message'] as Map)['content'] as List))
+            if (b is Map && b['type'] == 'tool_use') b['id'],
+    ];
+    expect(toolUseIds, ['cb_mcp_server_call_1']);
+    final toolResultIds = [
+      for (final entry in store.chain)
+        if (entry['type'] == 'user' && (entry['message'] as Map)['content'] is List)
+          for (final b in ((entry['message'] as Map)['content'] as List))
+            if (b is Map && b['type'] == 'tool_result') b['tool_use_id'],
+    ];
+    expect(toolResultIds, ['cb_mcp_server_call_1']);
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('End-to-end CodeBuddyTransport -> ClaudeTranslator renders CodeDiffItem (Write + CRLF Edit), nested AgentItem, and TodosReported', () async {
+    final acp = _FakeAcpTransport();
+    final kernelEvents = <KernelEvent>[];
+    var seq = 0;
+    final translator = ClaudeTranslator(
+      nextSeq: () => ++seq,
+      emit: kernelEvents.add,
+    );
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-e2e-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        // 1. Plan -> TodosReported
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'plan',
+            'entries': [
+              {'content': 'Update version', 'status': 'in_progress'},
+            ],
+          },
+        });
+        // 2. Write new file -> CodeDiffItem (added=2, removed=0)
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'e2e-write',
+            'kind': 'edit',
+            'title': 'Write /tmp/new.py',
+            'content': [
+              {
+                'type': 'diff',
+                'path': '/tmp/new.py',
+                'oldText': null,
+                'newText': 'a = 1\r\nb = 2',
+              },
+            ],
+            'locations': [
+              {'path': '/tmp/new.py'},
+            ],
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'e2e-write',
+            'status': 'completed',
+          },
+        });
+        // 3. Edit with CRLF -> CodeDiffItem (added=1, removed=1, no trailing \r)
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'e2e-edit',
+            'kind': 'edit',
+            'title': 'Edit `version.go`',
+            'content': [
+              {
+                'type': 'diff',
+                'path': '/tmp/version.go',
+                'oldText': 'package version\r\nvar V = "1.2.7"\r\n',
+                'newText': 'package version\r\nvar V = "1.2.8"\r\n',
+              },
+            ],
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'e2e-edit',
+            'status': 'completed',
+          },
+        });
+        // 4. Agent subagent with nested Read tool
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'e2e-agent',
+            'kind': 'other',
+            'title': 'Explore',
+            'rawInput': {'description': 'Scan repo', 'prompt': 'Check files'},
+            '_meta': {'codebuddy.ai/toolName': 'Agent'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'e2e-child-read',
+            'kind': 'read',
+            'title': 'Read main.dart',
+            'rawInput': {'file_path': '/tmp/main.dart'},
+            '_meta': {
+              'codebuddy.ai/toolName': 'Read',
+              'codebuddy.ai/parentToolCallId': 'e2e-agent',
+            },
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'e2e-child-read',
+            'status': 'completed',
+            'rawOutput': {'text': 'void main() {}'},
+            '_meta': {
+              'codebuddy.ai/toolName': 'Read',
+              'codebuddy.ai/parentToolCallId': 'e2e-agent',
+            },
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-e2e-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'e2e-agent',
+            'status': 'completed',
+            'rawOutput': {'text': 'Done'},
+            '_meta': {'codebuddy.ai/toolName': 'Agent'},
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(translator.translate);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-e2e',
+      'message': {'role': 'user', 'content': 'do work'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // Verify plan update produced a TodoWrite ToolCallItem.
+    final todoItems = kernelEvents
+        .whereType<ItemUpserted>()
+        .map((e) => e.item)
+        .whereType<ToolCallItem>()
+        .where((i) => i.kind == ToolKind.todo && i.tool == 'TodoWrite')
+        .toList();
+    expect(todoItems, isNotEmpty);
+    expect(todoItems.last.target, 'Update version');
+
+    // Verify Write and Edit produced CodeDiffItem with clean lines (no \r).
+    final diffs = kernelEvents
+        .whereType<ItemUpserted>()
+        .map((e) => e.item)
+        .whereType<CodeDiffItem>()
+        .toList();
+    expect(diffs.length, 2);
+    expect(diffs[0].fileName, 'new.py');
+    expect(diffs[0].added, 2);
+    expect(diffs[0].removed, 0);
+    expect(diffs[0].lines.every((l) => !l.text.contains('\r')), isTrue);
+    expect(diffs[1].fileName, 'version.go');
+    expect(diffs[1].added, 1);
+    expect(diffs[1].removed, 1);
+    expect(diffs[1].lines.every((l) => !l.text.contains('\r')), isTrue);
+
+    // Verify child Read nested inside AgentItem.children, NOT emitted top-level.
+    final topIds = kernelEvents
+        .whereType<ItemUpserted>()
+        .map((e) => e.id)
+        .toSet();
+    expect(topIds, contains('e2e-agent'));
+    expect(topIds, isNot(contains('e2e-child-read')));
+    final finalAgent = kernelEvents
+        .whereType<ItemUpserted>()
+        .where((e) => e.id == 'e2e-agent')
+        .map((e) => e.item)
+        .whereType<AgentItem>()
+        .last;
+    expect(finalAgent.children, isNotEmpty);
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('resolveCodeBuddyCommand bypasses cmd.exe on Windows when node.exe and JS entrypoint exist', () async {
+    final tmp = await Directory.systemTemp.createTemp('cb_win_cmd_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final nodeDir = Directory('${tmp.path}/Program Files/nodejs')..createSync(recursive: true);
+    final nodeExe = File('${nodeDir.path}/node.exe')..writeAsStringSync('');
+    final binDir = Directory('${tmp.path}/cli/node_modules/.bin')..createSync(recursive: true);
+    final cmdShim = File('${binDir.path}/codebuddy.cmd')..writeAsStringSync('');
+    final jsEntry = File('${tmp.path}/cli/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('');
+
+    final resolved = resolveCodeBuddyCommand(
+      cmdShim.path,
+      {'PATH': nodeDir.path},
+      isWindowsOverride: true,
+    );
+    expect(resolved.runInShell, isFalse);
+    expect(resolved.executable, nodeExe.path);
+    expect(resolved.prefixArgs, [jsEntry.path]);
+  });
+
+  test(
+    'CodeBuddyTransport drains late trailing chunks after session/prompt, flushes unsolicited session_end turns, and surfaces max_tokens',
+    () async {
+      final acp = _FakeAcpTransport();
+      final events = <Map<String, Object?>>[];
+      final store = SessionStore(sessionId: 'cb-drain-1', cwd: '/tmp/proj');
+      var promptCalls = 0;
+
+      acp.onWrite = (msg) {
+        final id = msg['id'];
+        final method = msg['method'];
+        if (method == 'initialize') {
+          acp.respond(id, {'protocolVersion': 1});
+        } else if (method == 'session/new') {
+          acp.respond(id, {'sessionId': 'cb-s-drain'});
+        } else if (method == 'session/prompt') {
+          promptCalls++;
+          if (promptCalls == 1) {
+            // Simulate CodeBuddy CLI resolving session/prompt BEFORE the last
+            // async `sendPromptSessionUpdate` chunks (including `[next-button:...]`)
+            // finish flushing over stdout.
+            acp.notify('session/update', {
+              'sessionId': 'cb-s-drain',
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': '前半段回答。\n\n[next-button:'},
+              },
+            });
+            acp.respond(id, {'stopReason': 'end_turn'});
+            Future<void>.delayed(const Duration(milliseconds: 25), () {
+              // Also verify plain String content (not Map) is handled safely.
+              acp.notify('session/update', {
+                'sessionId': 'cb-s-drain',
+                'update': {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': '继续执行] [next-button:查看日志]',
+                },
+              });
+            });
+          } else {
+            acp.notify('session/update', {
+              'sessionId': 'cb-s-drain',
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': '被截断的输出'},
+              },
+            });
+            acp.respond(id, {'stopReason': 'max_tokens'});
+          }
+        } else if (id != null) {
+          acp.respond(id, const {});
+        }
+      };
+
+      final transport = CodeBuddyTransport.forTest(
+        const ClaudeLaunch(cwd: '/tmp/proj', model: 'deepseek-v4.1-flash'),
+        acp,
+        sessionStore: store,
+        trailingDrain: const Duration(milliseconds: 80),
+      );
+      final sub = transport.messages.listen(events.add);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Turn 1: trailing `[next-button:...]` chunk arrives 25ms AFTER session/prompt resolves.
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-drain-1',
+        'message': {'role': 'user', 'content': 'hello'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+
+      final turn1Assistant = events.firstWhere(
+        (e) =>
+            e['type'] == 'assistant' &&
+            ((e['message'] as Map)['content'] as List).any(
+              (b) => b is Map && b['type'] == 'text',
+            ),
+      );
+      final turn1Text =
+          ((((turn1Assistant['message'] as Map)['content'] as List).first)
+              as Map)['text'] as String;
+      expect(turn1Text, '前半段回答。\n\n[next-button:继续执行] [next-button:查看日志]');
+      final turn1Result = events.firstWhere((e) => e['type'] == 'result');
+      expect(turn1Result['is_error'], isFalse);
+
+      // Unsolicited turn (background task completion without an active session/prompt):
+      // streams thinking -> text -> session_end, and MUST be closed & persisted.
+      events.clear();
+      acp.notify('session/update', {
+        'sessionId': 'cb-s-drain',
+        'update': {
+          'sessionUpdate': 'agent_thought_chunk',
+          'content': {'type': 'text', 'text': '后台任务完成了'},
+        },
+      });
+      acp.notify('session/update', {
+        'sessionId': 'cb-s-drain',
+        'update': {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': '后台任务结果已就绪。\n\n[next-button:查看详情]'},
+        },
+      });
+      acp.notify('session/update', {
+        'sessionId': 'cb-s-drain',
+        'update': {'sessionUpdate': 'session_end'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      final unsolicitedAssistant = events.where(
+        (e) =>
+            e['type'] == 'assistant' &&
+            ((e['message'] as Map)['content'] as List).any(
+              (b) =>
+                  b is Map &&
+                  b['type'] == 'text' &&
+                  '${b['text']}'.contains('后台任务结果已就绪'),
+            ),
+      );
+      expect(unsolicitedAssistant, hasLength(1));
+      expect(
+        store.chain.any(
+          (e) =>
+              e['type'] == 'assistant' &&
+              '${e['message']}'.contains('后台任务结果已就绪'),
+        ),
+        isTrue,
+      );
+
+      // Turn 2: max_tokens surfaces explicit truncation error while keeping text.
+      events.clear();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-drain-2',
+        'message': {'role': 'user', 'content': 'long output'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+
+      final maxTokensResult = events.firstWhere((e) => e['type'] == 'result');
+      expect(maxTokensResult['is_error'], isTrue);
+      expect(maxTokensResult['stop_reason'], 'max_tokens');
+      expect('${maxTokensResult['result']}', contains('max_tokens'));
+
+      await sub.cancel();
+      transport.close();
+    },
+  );
 }

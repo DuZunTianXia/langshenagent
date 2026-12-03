@@ -4215,6 +4215,7 @@ class _QuotaSheetState extends State<_QuotaSheet> {
     final id = account['id'] as String?;
     final name = account['name'] as String? ?? '未命名账号';
     final plan = account['plan'] as String?;
+    final summary = (account['summary'] as String?)?.trim() ?? '';
     final isCurrent = account['current'] == true;
     final canSwitch = isAgy && !isCurrent && id != null && id.isNotEmpty;
     final switching = _switchingId != null && _switchingId == id;
@@ -4293,12 +4294,26 @@ class _QuotaSheetState extends State<_QuotaSheet> {
                   ],
                 ],
               ),
-              if (windows.isEmpty) ...[
+              if (summary.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
-                  '额度未知',
-                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  summary,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
+              ],
+              if (windows.isEmpty) ...[
+                if (summary.isEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '额度未知',
+                    style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  ),
+                ],
               ] else ...[
                 const SizedBox(height: 8),
                 for (final w in windows) _buildWindowRow(w),

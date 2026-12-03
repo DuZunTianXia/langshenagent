@@ -13,6 +13,8 @@ import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
+import 'account_card_widgets.dart';
+import 'model_dialogs.dart';
 import 'settings_widgets.dart';
 
 enum _AgySort { quota, switched, name }
@@ -148,24 +150,63 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   Future<void> _mergeModels(List<RemoteModel> models) async {
     final provider = await _ensureProvider();
     final byId = {for (final m in provider.models) m.id: m};
+    final seen = <String>{};
     final merged = <ProviderModel>[
       for (final remote in models)
-        (byId[remote.id] ??
-                ProviderModel(
-                  id: remote.id,
-                  label: remote.label,
-                  enabled: true,
-                  images: remote.images ?? false,
-                  efforts: remote.efforts,
-                ))
-            .copyWith(
-              label: () => remote.label,
+        () {
+          seen.add(remote.id);
+          final existing = byId[remote.id];
+          if (existing != null) {
+            return existing.copyWith(
+              label: () => (existing.label?.trim().isNotEmpty ?? false)
+                  ? existing.label
+                  : remote.label,
               missing: false,
-              images: remote.images ?? false,
-              efforts: () => remote.efforts,
-            ),
+              efforts: () => existing.efforts ?? remote.efforts,
+            );
+          }
+          return ProviderModel(
+            id: remote.id,
+            label: remote.label,
+            enabled: true,
+            images: remote.images ?? false,
+            efforts: remote.efforts,
+          );
+        }(),
+      for (final m in provider.models)
+        if (m.custom && !seen.contains(m.id)) m,
     ];
     await widget.providers.save(provider.copyWith(models: merged));
+  }
+
+  Future<void> _editModel(ModelProvider provider, ProviderModel? model) async {
+    final edited = await showModelEditDialog(
+      context,
+      provider: provider,
+      model: model,
+    );
+    if (edited == null || !mounted) return;
+    await widget.providers.save(provider.withModel(edited));
+    _notify(
+      model == null
+          ? '已添加模型「${edited.displayName}」'
+          : '已更新模型「${edited.displayName}」配置',
+    );
+  }
+
+  Future<void> _deleteCustomModel(
+    ModelProvider provider,
+    ProviderModel model,
+  ) async {
+    await widget.providers.save(
+      provider.copyWith(
+        models: [
+          for (final m in provider.models)
+            if (m.id != model.id) m,
+        ],
+      ),
+    );
+    _notify('已删除自定义模型「${model.displayName}」');
   }
 
   Future<void> _load() async {
@@ -1062,9 +1103,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
           if (visible.isEmpty)
             _emptyState(allSlots.isEmpty)
           else if (_gridView)
-            Wrap(
-              spacing: 14,
-              runSpacing: 14,
+            AccountCardGrid(
               children: [
                 for (final slot in visible)
                   _accountCard(slot, slot.id == activeId),
@@ -1737,395 +1776,108 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     ),
   );
 
-  // --- Account Card (Cockpit Tools style!) ----------------------------------
+  // --- Account Card (unified shared AccountCardFrame) -----------------------
 
   Widget _accountCard(AgyAccountSlot slot, bool isActive) {
     final accent = themeColors['focusBorder'];
     final selected = _selectedIds.contains(slot.id);
     final refreshing = _refreshingIds.contains(slot.id);
+    final hasOwnProxy = slot.proxy?.trim().isNotEmpty ?? false;
     final hasProxy =
-        (slot.proxy?.trim().isNotEmpty ?? false) ||
-        (_provider?.baseUrl.trim().isNotEmpty ?? false);
+        hasOwnProxy || (_provider?.baseUrl.trim().isNotEmpty ?? false);
 
-    return Container(
-      width: 318,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: SettingsColors.card,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isActive ? accent : SettingsColors.stroke,
-          width: isActive ? 1.5 : 1,
+    return AccountCardFrame(
+      isActive: isActive,
+      selected: selected,
+      onSelectedChanged: (v) => setState(() {
+        if (v) {
+          _selectedIds.add(slot.id);
+        } else {
+          _selectedIds.remove(slot.id);
+        }
+      }),
+      displayName: _displayEmail(slot),
+      nameTooltip: _privacyMode ? '已开启隐私遮罩' : slot.displayName,
+      badges: [
+        if (isActive) AccountCardBadge(label: '当前', color: AppColors.added),
+        if (slot.plan != null && slot.plan!.isNotEmpty)
+          AccountCardBadge(label: slot.plan!, color: accent),
+      ],
+      tags: slot.tags,
+      note: slot.note,
+      onEditMeta: () => unawaited(_editAccountMeta(slot)),
+      quotaPanel: _quotaGrid(slot, refreshing),
+      switchTimeText: '切换时间: ${_formatDateTime(slot.lastSwitchedAt)}',
+      hasProxy: hasProxy,
+      hasOwnProxy: hasOwnProxy,
+      proxyTooltip: hasOwnProxy
+          ? '账号专属代理：${slot.proxy}'
+          : (_provider?.baseUrl.isNotEmpty == true
+                ? '继承全局独立代理：${_provider!.baseUrl}'
+                : '点击设置该账号独立代理'),
+      onEditProxy: () => unawaited(_editAccountProxy(slot)),
+      actions: [
+        AccountCardActionIcon(
+          icon: Codicons.tag,
+          tooltip: '编辑备注与标签',
+          onTap: () => unawaited(_editAccountMeta(slot)),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header: Checkbox + Email + 当前 + PRO/ULTRA/FREE
-          Row(
-            children: [
-              SizedBox(
-                width: 18,
-                height: 18,
-                child: Checkbox(
-                  value: selected,
-                  onChanged: (v) => setState(() {
-                    if (v == true) {
-                      _selectedIds.add(slot.id);
-                    } else {
-                      _selectedIds.remove(slot.id);
-                    }
-                  }),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Tooltip(
-                  message: _privacyMode ? '已开启隐私遮罩' : slot.displayName,
-                  child: Text(
-                    _displayEmail(slot),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.label.copyWith(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ),
-              if (isActive) ...[
-                const SizedBox(width: 6),
-                _badge('当前', AppColors.added),
-              ],
-              if (slot.plan != null && slot.plan!.isNotEmpty) ...[
-                const SizedBox(width: 5),
-                _badge(slot.plan!, accent),
-              ],
-            ],
-          ),
-
-          const SizedBox(height: 10),
-
-          // Note & Tags row
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => unawaited(_editAccountMeta(slot)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Codicons.note, size: 11, color: accent),
-                      const SizedBox(width: 4),
-                      Text(
-                        '账号备注',
-                        style: SettingsText.description.copyWith(
-                          fontSize: 11,
-                          color: accent,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              for (final tag in slot.tags)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.code,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: SettingsColors.stroke),
-                  ),
-                  child: Text(
-                    tag,
-                    style: SettingsText.description.copyWith(fontSize: 11),
-                  ),
-                ),
-            ],
-          ),
-          if (slot.note != null && slot.note!.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              slot.note!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: SettingsText.description.copyWith(
-                fontSize: 12,
-                color: SettingsColors.textSecondary,
-              ),
-            ),
-          ],
-
-          const SizedBox(height: 10),
-
-          // 2x2 Quota Progress Grid
-          _quotaGrid(slot, refreshing),
-
-          const SizedBox(height: 10),
-
-          // Switch timestamp
-          Row(
-            children: [
-              Icon(
-                Codicons.history,
-                size: 12,
-                color: SettingsColors.textQuaternary,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '切换时间: ${_formatDateTime(slot.lastSwitchedAt)}',
-                style: SettingsText.description.copyWith(
-                  fontSize: 11.5,
-                  color: SettingsColors.textTertiary,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 10),
-          Divider(height: 1, color: SettingsColors.divider),
-          const SizedBox(height: 8),
-
-          // Bottom action bar: 代理 pill + icon buttons
-          Row(
-            children: [
-              Tooltip(
-                message: slot.proxy?.isNotEmpty == true
-                    ? '账号专属代理：${slot.proxy}'
-                    : (_provider?.baseUrl.isNotEmpty == true
-                          ? '继承全局独立代理：${_provider!.baseUrl}'
-                          : '点击设置该账号独立代理'),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: () => unawaited(_editAccountProxy(slot)),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: hasProxy
-                          ? accent.withValues(alpha: 0.12)
-                          : AppColors.code,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: hasProxy
-                            ? accent.withValues(alpha: 0.45)
-                            : SettingsColors.stroke,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Codicons.shield,
-                          size: 12,
-                          color: hasProxy
-                              ? accent
-                              : SettingsColors.textSecondary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          slot.proxy?.isNotEmpty == true ? '专属代理' : '代理',
-                          style: SettingsText.description.copyWith(
-                            fontSize: 11.5,
-                            color: hasProxy
-                                ? accent
-                                : SettingsColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const Spacer(),
-              _cardActionIcon(
-                icon: Codicons.tag,
-                tooltip: '编辑备注与标签',
-                onTap: () => unawaited(_editAccountMeta(slot)),
-              ),
-              _cardActionIcon(
-                icon: Codicons.play,
-                tooltip: isActive ? '当前已激活' : '切换到此账号',
-                color: isActive ? AppColors.added : accent,
-                onTap: isActive || _busy
-                    ? null
-                    : () => unawaited(_switchAccount(slot)),
-              ),
-              _cardActionIcon(
-                icon: Codicons.refresh,
-                tooltip: '刷新配额',
-                spinning: refreshing,
-                onTap: refreshing
-                    ? null
-                    : () => unawaited(_refreshOneQuota(slot)),
-              ),
-              _cardActionIcon(
-                icon: Codicons.cloudUpload,
-                tooltip: '导出此账号 JSON',
-                onTap: () => _exportAccounts(ids: {slot.id}),
-              ),
-              _cardActionIcon(
-                icon: Codicons.trash,
-                tooltip: '删除账号',
-                color: themeColors['errorForeground'],
-                onTap: _busy ? null : () => unawaited(_removeAccount(slot)),
-              ),
-            ],
-          ),
-        ],
-      ),
+        AccountCardActionIcon(
+          icon: isActive ? Codicons.check : Codicons.play,
+          tooltip: isActive ? '当前已激活' : '切换到此账号',
+          color: isActive ? AppColors.added : accent,
+          onTap: isActive || _busy ? null : () => unawaited(_switchAccount(slot)),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.refresh,
+          tooltip: '刷新配额',
+          spinning: refreshing,
+          onTap: refreshing ? null : () => unawaited(_refreshOneQuota(slot)),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.cloudUpload,
+          tooltip: '导出此账号 JSON',
+          onTap: () => _exportAccounts(ids: {slot.id}),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.trash,
+          tooltip: '删除账号',
+          color: themeColors['errorForeground'],
+          onTap: _busy ? null : () => unawaited(_removeAccount(slot)),
+        ),
+      ],
     );
   }
 
-  Widget _badge(String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-    decoration: BoxDecoration(
-      color: color,
-      borderRadius: BorderRadius.circular(10),
-    ),
-    child: Text(
-      text,
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: 10.5,
-        fontWeight: FontWeight.w600,
-        height: 1.2,
-      ),
-    ),
-  );
+  Widget _badge(String text, Color color) =>
+      AccountCardBadge(label: text, color: color);
 
   Widget _quotaGrid(AgyAccountSlot slot, bool refreshing) {
     final tiles = slot.quotas;
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: AppColors.code,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: SettingsColors.divider),
-      ),
-      child: tiles.isEmpty
-          ? SizedBox(
-              height: 64,
-              child: Center(
-                child: Text(
-                  refreshing
-                      ? '正在拉取配额…'
-                      : (slot.refreshToken?.isNotEmpty == true
-                            ? '暂无配额缓存 · 点击下方 ↻ 刷新'
-                            : 'CLI 独立登录账号 · 切换后可直接对话'),
-                  style: SettingsText.description.copyWith(fontSize: 11.5),
-                ),
-              ),
-            )
-          : Column(
-              children: [
-                for (var row = 0; row < tiles.length; row += 2) ...[
-                  if (row > 0) const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(child: _quotaTile(tiles[row])),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: row + 1 < tiles.length
-                            ? _quotaTile(tiles[row + 1])
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
+    final avg = slot.averageQuota;
+    final hasAvg = tiles.isNotEmpty && avg >= 0;
+    final avgPct = hasAvg ? avg.round().clamp(0, 100) : null;
+    final summary = AccountQuotaSummaryData(
+      label: '综合配额',
+      valueText: avgPct != null ? '$avgPct%' : '--',
+      percent: avgPct,
     );
-  }
 
-  Widget _quotaTile(AgyQuotaTile tile) {
-    final pct = tile.percentage.clamp(0, 100);
-    final Color barColor;
-    final Color? bgTint;
-    if (pct < 30) {
-      barColor = themeColors['errorForeground'];
-      bgTint = barColor.withValues(alpha: 0.08);
-    } else if (pct < 60) {
-      barColor = const Color(0xFFD97706);
-      bgTint = null;
-    } else {
-      barColor = AppColors.added;
-      bgTint = null;
-    }
-    final countdown = _formatCountdown(tile.resetsAt);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: bgTint ?? Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  tile.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: SettingsText.description.copyWith(
-                    fontSize: 11,
-                    color: SettingsColors.textSecondary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                '$pct%',
-                style: SettingsText.label.copyWith(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: pct < 30 ? barColor : SettingsColors.textPrimary,
-                ),
-              ),
-            ],
+    return AccountQuotaPanel(
+      summary: summary,
+      tiles: [
+        for (final tile in tiles)
+          AccountQuotaTileData(
+            label: tile.label,
+            percent: tile.percentage,
+            subtitle: _formatCountdown(tile.resetsAt),
           ),
-          const SizedBox(height: 5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: pct / 100.0,
-              minHeight: 4,
-              backgroundColor: SettingsColors.stroke,
-              valueColor: AlwaysStoppedAnimation(barColor),
-            ),
-          ),
-          if (countdown.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            Text(
-              countdown,
-              style: SettingsText.description.copyWith(
-                fontSize: 10.5,
-                color: pct < 30 ? barColor : SettingsColors.textTertiary,
-              ),
-            ),
-          ],
-        ],
-      ),
+      ],
+      emptyText: refreshing
+          ? '正在拉取配额…'
+          : (slot.refreshToken?.isNotEmpty == true
+                ? '暂无配额缓存 · 点击下方 ↻ 刷新'
+                : 'CLI 独立登录账号 · 切换后可直接对话'),
     );
   }
 
@@ -2135,34 +1887,12 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     Color? color,
     bool spinning = false,
     VoidCallback? onTap,
-  }) => Tooltip(
-    message: tooltip,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(6),
-      onTap: onTap,
-      child: SizedBox(
-        width: 28,
-        height: 26,
-        child: Center(
-          child: spinning
-              ? SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.5,
-                    color: themeColors['focusBorder'],
-                  ),
-                )
-              : Icon(
-                  icon,
-                  size: 14,
-                  color: onTap == null
-                      ? SettingsColors.textQuaternary
-                      : (color ?? SettingsColors.textSecondary),
-                ),
-        ),
-      ),
-    ),
+  }) => AccountCardActionIcon(
+    icon: icon,
+    tooltip: tooltip,
+    color: color,
+    spinning: spinning,
+    onTap: onTap,
   );
 
   // --- Compact List Row -----------------------------------------------------
@@ -2235,7 +1965,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
             onTap: () => unawaited(_editAccountProxy(slot)),
           ),
           _cardActionIcon(
-            icon: Codicons.play,
+            icon: isActive ? Codicons.check : Codicons.play,
             tooltip: isActive ? '当前已激活' : '切换账号',
             color: isActive ? AppColors.added : accent,
             onTap: isActive || _busy
@@ -2268,10 +1998,10 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     ),
     child: Column(
       children: [
-        Icon(
-          Codicons.rocket,
-          size: 36,
-          color: SettingsColors.textQuaternary,
+        Image.asset(
+          'assets/provider_logos/antigravity.png',
+          width: 36,
+          height: 36,
         ),
         const SizedBox(height: 12),
         Text(
@@ -2637,6 +2367,15 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                   ),
                 ),
               ],
+              IdeButton(
+                label: '添加模型',
+                icon: Codicons.add,
+                secondary: true,
+                onPressed: () async {
+                  final p = await _ensureProvider();
+                  if (mounted) await _editModel(p, null);
+                },
+              ),
             ],
           ),
           if (provider != null && models.isNotEmpty) ...[
@@ -2646,17 +2385,17 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
               runSpacing: 6,
               children: [
                 for (final model in models)
-                  FilterChip(
-                    selected: model.enabled,
-                    label: Text(
-                      model.displayName,
-                      style: SettingsText.description.copyWith(fontSize: 11.5),
-                    ),
-                    onSelected: (value) => unawaited(
+                  AccountModelChip(
+                    model: model,
+                    onToggle: (value) => unawaited(
                       widget.providers.save(
                         provider.withModel(model.copyWith(enabled: value)),
                       ),
                     ),
+                    onEdit: () => unawaited(_editModel(provider, model)),
+                    onDelete: model.custom
+                        ? () => unawaited(_deleteCustomModel(provider, model))
+                        : null,
                   ),
               ],
             ),

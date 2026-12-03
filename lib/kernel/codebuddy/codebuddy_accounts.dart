@@ -32,6 +32,13 @@ const Map<String, String> codeBuddyCreditPackageNames = {
   'TCACA_code_040_mi9rCYg46x': '版本基础用量',
 };
 
+/// Formats a CodeBuddy credit amount without trailing `.0`.
+String formatCodeBuddyCredits(double value) {
+  if (value == value.roundToDouble()) return value.round().toString();
+  final fixed = value.toStringAsFixed(1);
+  return fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
+}
+
 String resolveCodeBuddyPackageName(String? code, String? rawName) {
   if (code != null) {
     final mapped = codeBuddyCreditPackageNames[code.trim()];
@@ -241,8 +248,18 @@ class CodeBuddyQuotaSnapshot {
   final DateTime? updatedAt;
   final String? error;
 
-  int get percentRemaining =>
-      total <= 0 ? 0 : ((remaining / total) * 100).round().clamp(0, 100);
+  double get effectiveTotal => total > 0
+      ? total
+      : packages.fold<double>(0, (sum, pkg) => sum + pkg.total);
+
+  double get effectiveRemaining => total > 0
+      ? remaining
+      : packages.fold<double>(0, (sum, pkg) => sum + pkg.remaining);
+
+  int get percentRemaining {
+    final t = effectiveTotal;
+    return t <= 0 ? 0 : ((effectiveRemaining / t) * 100).round().clamp(0, 100);
+  }
 
   Map<String, Object?> toJson() => {
     'total': total,
@@ -457,7 +474,7 @@ class CodeBuddyImportResult {
 /// Never shares `~/.codebuddy` with the system CLI: every account runs inside
 /// its own isolated directory under `<dataDir>/codebuddy/accounts/<id>/`.
 class CodeBuddyAccountsStore extends ChangeNotifier {
-  CodeBuddyAccountsStore({bool persist = true}) : _persist = persist {
+  CodeBuddyAccountsStore({this._persist = true}) {
     if (_persist) _load();
   }
 
@@ -520,16 +537,20 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   }
 
   /// Isolated environment variables for `codebuddy --acp`.
-  /// Always overrides `HOME` / `USERPROFILE` / `CODEBUDDY_CONFIG_DIR` so
-  /// CodeBuddy never reads or writes the system `~/.codebuddy` directory.
+  /// Uses `CODEBUDDY_CONFIG_DIR` / `WORKBUDDY_CONFIG_DIR` / `CODEBUDDY_HOME`
+  /// so CodeBuddy's own auth, sessions, logs, and settings stay isolated per
+  /// account under `<dataDir>/codebuddy/accounts/<id>/.codebuddy` WITHOUT
+  /// overriding `HOME` / `USERPROFILE` (which would break `git`, `ssh`, `gh`,
+  /// `npm`, `go`, `flutter`, `~/`, etc. inside Bash tool calls).
   Map<String, String> envForActiveAccount() {
     final active = activeAccount;
     final isolatedHome = storage.isolatedHomeDirFor(active?.id);
+    final configDir = isolatedHome == null ? null : '$isolatedHome/.codebuddy';
     final env = <String, String>{
-      if (isolatedHome != null) ...{
-        'HOME': isolatedHome,
-        'USERPROFILE': isolatedHome,
-        'CODEBUDDY_CONFIG_DIR': '$isolatedHome/.codebuddy',
+      if (configDir != null) ...{
+        'CODEBUDDY_CONFIG_DIR': configDir,
+        'WORKBUDDY_CONFIG_DIR': configDir,
+        'CODEBUDDY_HOME': configDir,
       },
       if (active != null) ...{
         'CODEBUDDY_AUTH_TOKEN': active.accessToken,
@@ -642,12 +663,14 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
         for (final acc in pool)
           if (acc.quota != null &&
               acc.quota!.error == null &&
-              acc.quota!.remaining > 0)
+              acc.quota!.effectiveRemaining > 0)
             acc,
       ];
       if (withQuota.isNotEmpty) {
         withQuota.sort((a, b) {
-          final byRemain = b.quota!.remaining.compareTo(a.quota!.remaining);
+          final byRemain = b.quota!.effectiveRemaining.compareTo(
+            a.quota!.effectiveRemaining,
+          );
           if (byRemain != 0) return byRemain;
           return (a.lastSwitchedAt ?? 0).compareTo(b.lastSwitchedAt ?? 0);
         });
@@ -717,8 +740,8 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
         _autoRotateOnQuotaExhausted &&
         activeAccount?.id == id &&
         quota.error == null &&
-        quota.total > 0 &&
-        quota.remaining <= 0;
+        quota.effectiveTotal > 0 &&
+        quota.effectiveRemaining <= 0;
     if (shouldRotate &&
         rotateToNextAvailableAccount(exhaustedAccountId: id) != null) {
       return;
@@ -738,6 +761,9 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
         tags: account.tags.isNotEmpty ? account.tags : existing.tags,
         proxy: account.proxy ?? existing.proxy,
         quota: account.quota ?? existing.quota,
+        lastCheckinDate: account.lastCheckinDate ?? existing.lastCheckinDate,
+        lastCheckinMessage:
+            account.lastCheckinMessage ?? existing.lastCheckinMessage,
         lastSwitchedAt: activate ? nowMs : existing.lastSwitchedAt,
       );
       if (activate) _activeId = existing.id;
@@ -811,6 +837,9 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
           tags: parsed.tags.isNotEmpty ? parsed.tags : existing.tags,
           proxy: parsed.proxy ?? existing.proxy,
           quota: parsed.quota ?? existing.quota,
+          lastCheckinDate: parsed.lastCheckinDate ?? existing.lastCheckinDate,
+          lastCheckinMessage:
+              parsed.lastCheckinMessage ?? existing.lastCheckinMessage,
         );
         overwritten++;
       } else {
@@ -833,9 +862,17 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
     );
   }
 
-  String exportJson() => const JsonEncoder.withIndent(
-    '  ',
-  ).convert([for (final acc in _accounts) acc.toJson()]);
+  String exportJson({Set<String>? ids}) {
+    final targets = ids == null
+        ? _accounts
+        : [
+            for (final acc in _accounts)
+              if (ids.contains(acc.id)) acc,
+          ];
+    return const JsonEncoder.withIndent(
+      '  ',
+    ).convert([for (final acc in targets) acc.toJson()]);
+  }
 
   int _findIndex(CodeBuddyAccount account) {
     if (account.uid case final uid?) {

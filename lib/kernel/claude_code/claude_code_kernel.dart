@@ -4029,13 +4029,17 @@ class ClaudeCodeKernel
     _ => info.initialContext,
   };
 
+  static bool _acpModelHasCustomContext(ProviderModel info) =>
+      info.contextWindow != null || info.contexts != null;
+
   /// The context the session compacts at: a provider's model's (none for
-  /// Antigravity ACP, whose CLI manages its own context window and
-  /// compaction), else as picked (null for the CLI's own).
+  /// Antigravity/CodeBuddy ACP unless the user explicitly configured a context
+  /// window or options on that model), else as picked (null for the CLI's own).
   int? get _autocompact => switch (_custom) {
     (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.agy ||
-            provider.protocolOf(info) == ProviderProtocol.codebuddy =>
+        when (provider.protocolOf(info) == ProviderProtocol.agy ||
+                provider.protocolOf(info) == ProviderProtocol.codebuddy) &&
+            !_acpModelHasCustomContext(info) =>
       null,
     (_, final info) => _windowFor(info),
     null => _window,
@@ -4147,8 +4151,9 @@ class ClaudeCodeKernel
       // Antigravity ACP manages its own context window and compaction, so it
       // offers no context size choice.
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy ||
-            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+        if ((provider.protocolOf(info) == ProviderProtocol.agy ||
+                provider.protocolOf(info) == ProviderProtocol.codebuddy) &&
+            !_acpModelHasCustomContext(info)) {
           return const [];
         }
         return [
@@ -4171,8 +4176,9 @@ class ClaudeCodeKernel
     },
     selected: () {
       if (_custom case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy ||
-            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+        if ((provider.protocolOf(info) == ProviderProtocol.agy ||
+                provider.protocolOf(info) == ProviderProtocol.codebuddy) &&
+            !_acpModelHasCustomContext(info)) {
           return null;
         }
         return '${_windowFor(info)}';
@@ -4192,8 +4198,9 @@ class ClaudeCodeKernel
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
       if (_providers.resolve(model) case (final provider, final info)) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy ||
-            provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+        if ((provider.protocolOf(info) == ProviderProtocol.agy ||
+                provider.protocolOf(info) == ProviderProtocol.codebuddy) &&
+            !_acpModelHasCustomContext(info)) {
           return null;
         }
         final picked = _pickedWindows[model];
@@ -4207,8 +4214,9 @@ class ClaudeCodeKernel
     },
     select: (model, id) {
       if (_providers.resolve(model) case (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.agy ||
-              provider.protocolOf(info) == ProviderProtocol.codebuddy) {
+          when (provider.protocolOf(info) == ProviderProtocol.agy ||
+                  provider.protocolOf(info) == ProviderProtocol.codebuddy) &&
+              !_acpModelHasCustomContext(info)) {
         return;
       }
       final switching = model != this.model.selected;

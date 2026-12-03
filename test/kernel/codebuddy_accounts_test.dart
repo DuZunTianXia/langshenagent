@@ -7,6 +7,7 @@ import 'package:langshenagent/kernel/codebuddy/codebuddy_checkin_io.dart';
 import 'package:langshenagent/kernel/codebuddy/codebuddy_quota_io.dart';
 import 'package:langshenagent/models/model_provider.dart';
 import 'package:langshenagent/models/model_providers.dart';
+import 'package:langshenagent/settings/pages/account_card_widgets.dart';
 import 'package:langshenagent/settings/pages/codebuddy_page.dart';
 
 void main() {
@@ -45,8 +46,11 @@ void main() {
       final env = store.envForActiveAccount();
       expect(env['CODEBUDDY_AUTH_TOKEN'], 'tok-1');
       expect(env['CODEBUDDY_INTERNET_ENVIRONMENT'], 'internal');
-      expect(env['HOME'], isNotEmpty);
-      expect(env['CODEBUDDY_CONFIG_DIR'], '${env['HOME']}/.codebuddy');
+      expect(env.containsKey('HOME'), isFalse);
+      expect(env.containsKey('USERPROFILE'), isFalse);
+      expect(env['CODEBUDDY_CONFIG_DIR'], endsWith('/.codebuddy'));
+      expect(env['WORKBUDDY_CONFIG_DIR'], env['CODEBUDDY_CONFIG_DIR']);
+      expect(env['CODEBUDDY_HOME'], env['CODEBUDDY_CONFIG_DIR']);
       expect(env['HTTP_PROXY'], 'http://127.0.0.1:7890');
       expect(env['HTTPS_PROXY'], 'http://127.0.0.1:7890');
       expect(env['ALL_PROXY'], 'http://127.0.0.1:7890');
@@ -75,6 +79,12 @@ void main() {
             'PackageCode': 'TCACA_code_008_cfWoLwvjU4',
             'CycleCapacitySizePrecise': 500,
             'CycleCapacityRemainPrecise': 500,
+            'CycleCapacityUsedPrecise': 0,
+          },
+          {
+            'PackageCode': 'TCACA_code_009_0XmEQc2xOf',
+            'CycleCapacitySizePrecise': 0,
+            'CycleCapacityRemainPrecise': 0,
             'CycleCapacityUsedPrecise': 0,
           },
         ],
@@ -108,6 +118,8 @@ void main() {
           ProviderModel(
             id: 'glm-5.3-flash',
             label: 'GLM-5.3-Flash',
+            contextWindow: 1000000,
+            efforts: ['low', 'high'],
             enabled: true,
           ),
         ],
@@ -124,6 +136,8 @@ void main() {
     expect(find.text('CodeBuddy 账号管理'), findsOneWidget);
     expect(find.text('启用 CodeBuddy (ACP)'), findsOneWidget);
     expect(find.text('GLM-5.3-Flash'), findsOneWidget);
+    expect(find.text('1M·思考2档'), findsOneWidget);
+    expect(find.text('添加模型'), findsOneWidget);
 
     await tester.tap(find.text('JSON 导入'));
     await tester.pumpAndSettle();
@@ -154,10 +168,137 @@ void main() {
     await tester.pump();
 
     expect(find.text('TestUser'), findsOneWidget);
+    expect(find.text('当前总积分'), findsOneWidget);
+    expect(find.text('3782.8 / 5074'), findsOneWidget);
+    expect(find.text('75%'), findsOneWidget);
     expect(find.text('平台奖励积分'), findsOneWidget);
     expect(find.text('账号备注'), findsOneWidget);
     expect(find.text('代理'), findsOneWidget);
   });
+
+  testWidgets(
+    'CodeBuddy account cards keep identical width and height regardless of package count',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final store = CodeBuddyAccountsStore(persist: false);
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cb-1',
+          nickname: 'tulh1320',
+          accessToken: 'tok-1',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(
+            total: 2700,
+            remaining: 2700,
+            used: 0,
+            packages: [
+              CodeBuddyCreditPackage(
+                code: 'TCACA_code_007_nzdH5h4Nl0',
+                name: '平台奖励积分',
+                total: 700,
+                remaining: 700,
+                used: 0,
+              ),
+              CodeBuddyCreditPackage(
+                code: 'TCACA_code_008_cfWoLwvjU4',
+                name: '版本基础用量',
+                total: 500,
+                remaining: 500,
+                used: 0,
+              ),
+              CodeBuddyCreditPackage(
+                code: 'TCACA_code_029_6wCGEWquYy',
+                name: '平台奖励积分',
+                total: 1500,
+                remaining: 1500,
+                used: 0,
+              ),
+            ],
+          ),
+        ),
+      );
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cb-2',
+          nickname: 'qxnn3453',
+          accessToken: 'tok-2',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(
+            total: 5181,
+            remaining: 3252,
+            used: 1929,
+            packages: [
+              CodeBuddyCreditPackage(
+                code: 'TCACA_code_007_nzdH5h4Nl0',
+                name: '平台奖励积分',
+                total: 4681,
+                remaining: 2873.5,
+                used: 1807.5,
+              ),
+              CodeBuddyCreditPackage(
+                code: 'TCACA_code_008_cfWoLwvjU4',
+                name: '版本基础用量',
+                total: 500,
+                remaining: 378.5,
+                used: 121.5,
+              ),
+            ],
+          ),
+        ),
+        activate: true,
+      );
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cb-3',
+          nickname: 'ai-empty',
+          accessToken: 'tok-3',
+          variant: CodeBuddyVariant.ai,
+          note: '国际版备用账号备注',
+          tags: ['备用'],
+        ),
+      );
+
+      final saved = <String, Object?>{};
+      final providers = ModelProviders(
+        read: (key) => saved[key],
+        write: (key, value) async => saved[key] = value,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CodeBuddySettingsPage(providers: providers, store: store),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Total credits shown for both accounts with quota.
+      expect(find.text('当前总积分'), findsNWidgets(3));
+      expect(find.text('2700 / 2700'), findsOneWidget);
+      expect(find.text('3252 / 5181'), findsOneWidget);
+      expect(find.text('63%'), findsOneWidget);
+
+      // All 3 cards in the same row must have identical width and height,
+      // and higher remaining credits (qxnn3453: 3252) sorts before tulh1320 (2700).
+      final frames = find.byType(AccountCardFrame);
+      expect(frames, findsNWidgets(3));
+      final sizes = [
+        for (var i = 0; i < 3; i++) tester.getSize(frames.at(i)),
+      ];
+      expect(sizes[0].height, closeTo(sizes[1].height, 0.5));
+      expect(sizes[1].height, closeTo(sizes[2].height, 0.5));
+      expect(sizes[0].width, closeTo(sizes[1].width, 0.5));
+      expect(sizes[1].width, closeTo(sizes[2].width, 0.5));
+      expect(
+        tester.getTopLeft(find.text('qxnn3453')).dx,
+        lessThan(tester.getTopLeft(find.text('tulh1320')).dx),
+      );
+    },
+  );
 
   test('parseCheckinResponse handles success, already checked in, and error', () {
     const account = CodeBuddyAccount(

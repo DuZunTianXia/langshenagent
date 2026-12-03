@@ -314,7 +314,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const BDivider(),
                 BCell(
-                  icon: Icons.rocket_launch_outlined,
+                  iconWidget: Image.asset(
+                    'assets/provider_logos/antigravity.png',
+                    width: 20,
+                    height: 20,
+                  ),
                   title: 'Antigravity 多账号',
                   subtitle: '多账号切换、配额监控、Cockpit 导入与独立代理',
                   onTap: () => Navigator.of(context).push(
