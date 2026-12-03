@@ -2576,4 +2576,105 @@ void main() {
       transport.close();
     },
   );
+
+  test(
+    'CodeBuddyTransport parses codebuddy.ai/requestCredits and empty-currency cost.amount',
+    () async {
+      final acp = _FakeAcpTransport();
+      var promptNo = 0;
+      acp.onWrite = (msg) {
+        final id = msg['id'];
+        final method = msg['method'];
+        if (method == 'initialize') {
+          acp.respond(id, {'protocolVersion': 1});
+        } else if (method == 'session/new') {
+          acp.respond(id, {'sessionId': 'cb-rc-1'});
+        } else if (method == 'session/prompt') {
+          promptNo++;
+          if (promptNo == 1) {
+            // Exact CodeBuddy CLI AcpUsagePublisher format: cost.currency == "" + _meta['codebuddy.ai/requestCredits'].
+            acp.notify('session/update', {
+              'sessionId': 'cb-rc-1',
+              'update': {
+                'sessionUpdate': 'usage_update',
+                'used': 28895,
+                'size': 200000,
+                'cost': {'amount': 0.11, 'currency': ''},
+                '_meta': {
+                  'codebuddy.ai/requestId': 'req-1',
+                  'codebuddy.ai/requestCredits': {'req-1': 0.11},
+                },
+              },
+            });
+            acp.notify('session/update', {
+              'sessionId': 'cb-rc-1',
+              'update': {
+                'sessionUpdate': 'usage_update',
+                'used': 29500,
+                'size': 200000,
+                'cost': {'amount': 0.14, 'currency': ''},
+                '_meta': {
+                  'codebuddy.ai/requestId': 'req-1',
+                  'codebuddy.ai/requestCredits': {'req-1': 0.25},
+                },
+              },
+            });
+            acp.respond(id, {'stopReason': 'end_turn'});
+          } else {
+            // Fallback when only empty-currency cost.amount arrives across 2 steps.
+            acp.notify('session/update', {
+              'sessionId': 'cb-rc-1',
+              'update': {
+                'sessionUpdate': 'usage_update',
+                'used': 1000,
+                'size': 200000,
+                'cost': {'amount': 0.11, 'currency': ''},
+              },
+            });
+            acp.notify('session/update', {
+              'sessionId': 'cb-rc-1',
+              'update': {
+                'sessionUpdate': 'usage_update',
+                'used': 1500,
+                'size': 200000,
+                'cost': {'amount': 0.22, 'currency': ''},
+              },
+            });
+            acp.respond(id, {'stopReason': 'end_turn'});
+          }
+        } else if (id != null) {
+          acp.respond(id, const {});
+        }
+      };
+
+      final events = <Map<String, Object?>>[];
+      final transport = CodeBuddyTransport.forTest(
+        const ClaudeLaunch(cwd: '/tmp/proj', model: 'deepseek-v4.1-flash'),
+        acp,
+        accountsStore: CodeBuddyAccountsStore(persist: false),
+      );
+      final sub = transport.messages.listen(events.add);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-rc-1',
+        'message': {'role': 'user', 'content': 'Turn 1'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(events.firstWhere((e) => e['type'] == 'result')['credits'], 0.25);
+
+      events.clear();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-rc-2',
+        'message': {'role': 'user', 'content': 'Turn 2'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(events.firstWhere((e) => e['type'] == 'result')['credits'], 0.33);
+
+      await sub.cancel();
+      transport.close();
+    },
+  );
 }

@@ -271,6 +271,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   int? _usedTokens;
   int? _contextSize;
   double? _turnCredits;
+  double _turnCostAmountSum = 0;
   int? _turnBillingInput;
   int? _turnBillingOutput;
   int? _turnBillingCacheRead;
@@ -1002,6 +1003,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
         _turnEmittedText = false;
         _sessionEndSeen = false;
         _turnCredits = null;
+        _turnCostAmountSum = 0;
         _turnBillingInput = null;
         _turnBillingOutput = null;
         _turnBillingCacheRead = null;
@@ -1079,7 +1081,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
               if (qRes.quota.error == null && qRes.quota.effectiveTotal > 0) {
                 final rawDelta = beforeRemaining - qRes.quota.effectiveRemaining;
                 final rounded = (rawDelta * 100).round() / 100.0;
-                if (rounded >= 0) {
+                // Only record positive delta: billing settlement can lag behind
+                // prompt completion by a few seconds, so 0 delta is inconclusive.
+                if (rounded > 0) {
                   _turnCredits = rounded;
                 }
               }
@@ -1851,14 +1855,42 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   }
 
   void _absorbTurnCreditsFromMap(Map<String, Object?> payload) {
+    var gotCumulative = false;
     final meta = payload['_meta'];
     if (meta is Map) {
+      // Official CodeBuddy ACP cumulative per-request credits map:
+      // `_meta['codebuddy.ai/requestCredits'] = { '<requestId>': 0.25 }`.
+      final reqCredits = meta['codebuddy.ai/requestCredits'];
+      if (reqCredits is Map && reqCredits.isNotEmpty) {
+        final reqId = meta['codebuddy.ai/requestId'] as String?;
+        if (reqId != null && reqCredits[reqId] is num) {
+          final v = (reqCredits[reqId] as num).toDouble();
+          if (v >= 0) {
+            _turnCredits = v;
+            gotCumulative = true;
+          }
+        } else {
+          var sum = 0.0;
+          var any = false;
+          for (final v in reqCredits.values) {
+            if (v is num && v >= 0) {
+              sum += v.toDouble();
+              any = true;
+            }
+          }
+          if (any) {
+            _turnCredits = (sum * 100).round() / 100.0;
+            gotCumulative = true;
+          }
+        }
+      }
       final turnUsage = meta['codebuddy.ai/turnUsage'];
       if (turnUsage is Map) {
         final total = turnUsage['total'];
         if (total is Map) {
           if (total['credits'] case final num c when c >= 0) {
             _turnCredits = c.toDouble();
+            gotCumulative = true;
           }
           final usage = total['usage'];
           if (usage is Map) {
@@ -1880,15 +1912,23 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     }
     if (payload['credits'] case final num c when c >= 0) {
       _turnCredits = c.toDouble();
+      gotCumulative = true;
     }
-    if (payload['cost'] case final Map cost) {
+    if (payload['cost'] case final Map cost when !gotCumulative) {
       final currency = '${cost['currency'] ?? ''}'.trim().toLowerCase();
-      if ((currency == 'credits' ||
-              currency == 'credit' ||
-              currency == '积分') &&
-          cost['amount'] is num) {
+      // CodeBuddy CLI emits `cost: { amount: 0.11, currency: "" }` for credits.
+      final isCreditCurrency =
+          currency.isEmpty ||
+          currency == 'credits' ||
+          currency == 'credit' ||
+          currency == 'crd' ||
+          currency == '积分';
+      if (isCreditCurrency && cost['amount'] is num) {
         final amount = (cost['amount'] as num).toDouble();
-        if (amount >= 0) _turnCredits = amount;
+        if (amount > 0) {
+          _turnCostAmountSum = ((_turnCostAmountSum + amount) * 100).round() / 100.0;
+          _turnCredits = _turnCostAmountSum;
+        }
       }
     }
   }
