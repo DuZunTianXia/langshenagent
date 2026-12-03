@@ -1,7 +1,7 @@
 {
-  "version": "1.0.43",
-  "build": 44,
-  "apk": "/mobile-v1.0.43/langshenagent-1.0.43.apk",
-  "size": 107890892,
-  "notes": "LangshenAgent 1.0.43"
+  "version": "1.0.44",
+  "build": 45,
+  "apk": "/mobile-v1.0.44/langshenagent-1.0.44.apk",
+  "size": 112904656,
+  "notes": "新增 CodeBuddy 账号 4 档轮询策略、回复底部显示本次任务积分消耗、Antigravity/CodeBuddy 支持多文件批量导入与手动刷新 Token"
 }

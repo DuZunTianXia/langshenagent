@@ -1,45 +1,45 @@
 {
-  "version": "2.0.15+48",
-  "pubDate": "2026-12-03T13:44:41.796451Z",
+  "version": "2.0.16+49",
+  "pubDate": "2026-12-03T18:27:12.218422Z",
   "notes": {
-    "en": "### CodeBuddy Stream Completeness & Protocol Parity\n- **No More Premature Turn Endings**: Adds trailing ACP update draining after `session/prompt` resolves (extending the drain window when an unclosed `[next-button:...]` / `<reply_suggestion>` tag or empty response is detected) and handles `session_end` notifications for unsolicited turns, preventing truncated replies and swallowed next-step suggestions.\n- **Interrupt, Rewind & Stall Recovery**: Respects CodeBuddy CLI's 500ms cancel barrier with fallback retry, and respawns a clean `codebuddy --acp` subprocess on rewind, 6s cancel grace timeout, and quota auto-rotation so sessions never cross-wire or stall.\n- **Rich Diffs & Native Tool Parity**: Emits structured patches for file edits and writes with real line numbers and syntax-highlighted diffs matching Claude Code and Antigravity; maps native CodeBuddy tools (`Glob`, `WebSearch`, `Agent`, `TodoWrite`, `TaskOutput`, `TaskStop`), fixes Always Allow, `acceptEdits`, `AskUserQuestion`, and `ExitPlanMode`, and surfaces `max_tokens`, `max_turn_requests`, and `refusal` errors explicitly.\n- **Cross-Platform Process & Account Improvements**: Resolves and launches `node.exe` directly on Windows without polluting `HOME`/`USERPROFILE`, filters zero-capacity credit packages, and adds remaining-credits sorting, delete confirmation, and per-account JSON export.\n\n### Unified Account Cards, Official Icon & Per-Model Editing\n- **Uniform Equal-Height Account Cards with Total Credits**: Aligns Antigravity and CodeBuddy account cards across desktop and mobile with equal-height rows and a prominent total credits / aggregate quota summary bar at the top of each quota panel and in the chat quota pill.\n- **Official Antigravity Icon**: Replaces the rocket icon with the official Antigravity logo across desktop and mobile settings and empty states.\n- **Per-Model Editing for Antigravity & CodeBuddy**: Supports editing each model's display name, context window, context options, and reasoning effort levels individually, adding custom models, and preserving customizations on model list refresh.",
-    "zh": "### CodeBuddy 完整性、流式输出与协议对齐\n- **杜绝回复未输出完就结束**：在 `session/prompt` 返回后增加尾部流式排空机制（并在检测到未闭合的 `[next-button:...]` / `<reply_suggestion>` 标签或尚未输出正文时自动延长等待），同时完整处理 `session_end` 通知与后台主动推送消息，彻底解决回复截断、下一步建议按钮被吞或后台回复丢失的问题。\n- **打断、回退与防卡死修复**：适配 CodeBuddy CLI 内部 500ms cancel barrier 并增加兜底重试；回退对话、打断超时（6 秒）或额度自动轮换账号后自动重启干净的 `codebuddy --acp` 子进程，修复串会话无法继续对话与未完成工具卡片永久转圈的问题。\n- **文件 Diff 与原生工具对齐**：支持展示与 Claude Code、Antigravity 一致的 `已编辑 +N -M` 语法高亮 Diff（含真实行号）及新建文件内容；精确映射 `Glob` / `WebSearch` / `Agent` / `TodoWrite` / `TaskOutput` / `TaskStop` 等原生工具，修复 Always Allow、`acceptEdits`、`AskUserQuestion` 回传及 `ExitPlanMode` 计划卡片，并显式提示 `max_tokens`、`max_turn_requests` 与 `refusal` 终止原因。\n- **跨平台进程与账号管理增强**：Windows 下直接解析并启动 `node.exe` 运行 CLI，移除子进程环境变量污染；过滤无效零额度套餐包，支持按剩余积分排序、删除二次确认与单账号 JSON 导出。\n\n### 账号卡片统一、官方图标与模型自定义\n- **所有账号卡片等高统一并显示当前总积分**：重构 Antigravity 与 CodeBuddy 账号卡片（桌面端与移动端同步对齐），同一行等高布局，配额面板顶部直接展示「当前总积分（剩余/总额 · 百分比）」或综合配额，并在顶部配额条与切换列表同步展示。\n- **更换官方 Antigravity 图标**：桌面端与移动端设置侧边栏及空状态页面均替换为官方 Antigravity 图标。\n- **Antigravity 与 CodeBuddy 模型单独编辑**：两个标签页的模型列表均支持点击编辑按钮单独修改单个模型的显示名称、上下文窗口长度、可选上下文档位及思考强度级别，支持新增自定义模型，刷新模型列表时保留所有自定义配置。"
+    "en": "### CodeBuddy Multi-Account Rotation, Per-Turn Credits & Usage Stats\n- **Per-Request Random & Round-Robin Rotation**: Adds four account scheduling modes (`Fixed`, `On Quota Exhausted`, `Random`, `Round-Robin`) synced across desktop and mobile, skipping exhausted and rate-limited accounts and transparently retrying on quota or `429` errors.\n- **Per-Turn Credit Consumption in Replies**: Shows exact CodeBuddy credits spent (`消耗 X 积分`) in desktop and mobile reply footers (reading ACP `turnUsage` credits with automatic billing balance delta fallback) and persists them with session history.\n- **Usage Statistics Recording**: Wires CodeBuddy turns into `UsageLedger` so Settings → Usage Statistics records every CodeBuddy request's duration, TTFT, model, and token counts.\n- **OAuth Token Auto-Refresh & Manual Refresh**: Proactively refreshes expiring tokens and transparently retries on `401` auth errors during long conversations, plus adds per-account and batch Refresh Token buttons on desktop and mobile.\n\n### Live CLI Progress, Antigravity CLI Update & Batch File Import\n- **Live CLI Install/Update Progress**: Streams real-time progress bar, percentage, stage, elapsed time, and live log tail while installing or updating Antigravity and CodeBuddy CLIs, and adds an always-visible Update CLI button for Antigravity.\n- **Multi-File JSON Account Import**: Both Antigravity and CodeBuddy now support selecting one or multiple local JSON files on desktop and mobile for fast batch account imports.\n- **Stable macOS Code Signature**: Signs macOS builds with a persistent certificate so Screen Recording and Accessibility permissions survive future auto-updates after one final authorization.",
+    "zh": "### CodeBuddy 多账号轮询、积分消耗与调用统计\n- **每次请求随机 / 顺序轮询账号**：新增「固定账号 / 限额切换 / 随机轮询 / 顺序轮询」四种策略（桌面端与移动端同步）；开启随机轮询后每次请求自动分散到不同健康账号，跳过已耗尽和限流冷却账号，遇限额或 `429` 限流时**自动换号并无感重试**。\n- **回复底部显示本次任务积分消耗**：桌面端与移动端回复底栏均展示「消耗 X 积分」（优先直取 ACP 账单字段，兜底按本轮前后真实余额差值计算），并随会话持久化。\n- **修复 CodeBuddy 缺失调用统计**：将 CodeBuddy 接入 `UsageLedger` 调用统计账本，设置页「调用统计」现已完整记录每次 CodeBuddy 请求的耗时、首字延迟、模型与 Token 用量。\n- **Token 自动续期与手动刷新**：长对话中遇到 Token 即将过期或 `401` 鉴权失效时自动刷新 Token 并重建子进程无感重试；桌面端与移动端账号卡片及批量操作栏新增「刷新 Token」按钮。\n\n### CLI 更新进度与批量导入体验升级\n- **CLI 下载与更新实时进度条**：Antigravity 与 CodeBuddy CLI 安装/更新均展示实时进度条、百分比、当前阶段、耗时与实时日志，不再盲等；Antigravity 顶部模型卡片新增常驻「更新 CLI」按钮。\n- **支持多文件上传批量导入账号**：Antigravity 与 CodeBuddy（桌面端与移动端）均支持直接选择本地一个或多个 JSON 文件批量导入账号，告别手工复制粘贴。\n- **macOS 固定签名保持系统权限**：macOS 安装包改用固定代码签名证书打包（不再绑定单次二进制哈希），从本版本完成最后一次授权后，后续每次自动更新都将保留远程屏幕录制与辅助功能授权。"
   },
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-setup.exe?sha256=c425582292f8f605",
-      "size": 27637206,
-      "sha256": "c425582292f8f60523f8af3257f124edeb368dd0731ffcf9359688e9e4cc2ade",
-      "signature": "WCjzQ+0TG7Va3aJcwNiNGe2I9nhekutJEK4y3nQIxKRh26GsqWPK0D3QVk2VG3+M5hH9UXSoFQHS5d5GKrAvBw=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-setup.exe?sha256=1a9fda3f59d2cf5c",
+      "size": 27660239,
+      "sha256": "1a9fda3f59d2cf5c5c211b4694d2d2ce19b1f8c3beb408d5bbd842dc35ae56f0",
+      "signature": "EXYabPjrvfISvLomBYVr2ByQ4RYNIm3Ono4kzcLxb0yAYXNTvvSZPvh01Xu28eC8J24SlNjUfKPOBSTbpJiIBw=="
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-mac-arm64.zip?sha256=31dd0c45d93896a5",
-      "size": 32317443,
-      "sha256": "31dd0c45d93896a5ae64c70f366dec97ac8b39111f6c5a7e4f4a6595dd3bbbb1",
-      "signature": "NHsaPpfe5xjt8h9LHinVDFrbyAy5uqmMTJ9XyRfupDbqxYHbVMaeBl9izeLhibTXTrF06ZLk9P9EnIuukOQTBA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-mac-arm64.zip?sha256=453cd5534fe58c9c",
+      "size": 32349447,
+      "sha256": "453cd5534fe58c9c08770cdfbc418af6937e037a2b4849f7b9570ea2ed5706a2",
+      "signature": "Edsj/MVOl+U8jpSYXEGB3ZsWEw59Wc51KEUoinXMBaczBBtZCNZrmStWhc48uDWaECLKRZYRv4MMB7E9wI+HBA=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-mac-x64.zip?sha256=fbd49888cb6fbaeb",
-      "size": 34020429,
-      "sha256": "fbd49888cb6fbaebb86b47c0660842c1b142aad7c383052e2f1de84ed99f0db4",
-      "signature": "dBRx51oy8n19rd/s5KMO/yXFv6RZJP1H6+EZxP9oVh5rEjRbmEf/1OOvS8Q/vgxSqImI/uQUuipJu90ZOBpgDA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-mac-x64.zip?sha256=ffb046b8e3f0df15",
+      "size": 34061115,
+      "sha256": "ffb046b8e3f0df157d991369eea7cd23f662feb0aea1ff80d9972fb5cbc982a0",
+      "signature": "XrgbfZr1Rq2SjEVqoyeIope5WYhT30RFnax1enYSvmGJ9r57vsiIR1PwhClLreobxhPL48+WXOGjhWJpqpcdBQ=="
     }
   },
   "downloads": {
     "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-setup.exe?sha256=c425582292f8f605",
-      "size": 27637206,
-      "sha256": "c425582292f8f60523f8af3257f124edeb368dd0731ffcf9359688e9e4cc2ade"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-setup.exe?sha256=1a9fda3f59d2cf5c",
+      "size": 27660239,
+      "sha256": "1a9fda3f59d2cf5c5c211b4694d2d2ce19b1f8c3beb408d5bbd842dc35ae56f0"
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-arm64.dmg?sha256=4a8ce4624b545dee",
-      "size": 22879957,
-      "sha256": "4a8ce4624b545deec95e6ac35721b0b759c7e33918fae1e92ea029d96a71dc00"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-arm64.dmg?sha256=a01ed66944b9b084",
+      "size": 22897863,
+      "sha256": "a01ed66944b9b084c72e02213b119837e4758be300f54fdf26b62e22a9c0237c"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-x64.dmg?sha256=9d107cdd23f3ba94",
-      "size": 25545112,
-      "sha256": "9d107cdd23f3ba94eaf23966f255dd7b8358d54c686cac405db3c88dd0f021f0"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-x64.dmg?sha256=8019c9aa871a86d1",
+      "size": 25595207,
+      "sha256": "8019c9aa871a86d1ed042324d6c3001c656de4e4145eff7fb9fb844dfe636611"
     }
   }
 }
