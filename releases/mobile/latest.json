@@ -1,7 +1,7 @@
 {
-  "version": "1.0.42",
-  "build": 43,
-  "apk": "/mobile-v1.0.42/langshenagent-1.0.42.apk",
-  "size": 112757251,
-  "notes": "同步 CodeBuddy 官方图标、两级联动渠道/模型选择器及远程安装 CodeBuddy CLI 按钮"
+  "version": "1.0.43",
+  "build": 44,
+  "apk": "/mobile-v1.0.43/langshenagent-1.0.43.apk",
+  "size": 112806092,
+  "notes": "统一账号卡片样式并新增当前总积分汇总显示、同步官方 Antigravity 图标、对齐 CodeBuddy 额度与异常展示"
 }

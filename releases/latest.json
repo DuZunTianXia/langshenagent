@@ -1,45 +1,45 @@
 {
-  "version": "2.0.14+47",
-  "pubDate": "2026-12-02T15:31:28.686545Z",
+  "version": "2.0.15+48",
+  "pubDate": "2026-12-03T13:44:41.796451Z",
   "notes": {
-    "en": "### Fix CodeBuddy Interrupt-and-Send Race\n- **Interrupt-and-send reliability**: Handle `interrupt` synchronously before awaiting boot readiness in `CodeBuddyTransport` and guard `_activeUuid`, fixing a race where the newly started message was cancelled right after interrupting the previous turn.\n- **Mobile remote CLI install bridge**: Added `installCli` support in `WorkspaceBridge` for triggering managed CodeBuddy CLI installation from the mobile app.",
-    "zh": "### 修复 CodeBuddy 打断并立即发送竞态问题\n- **打断发送自动继续**：修复 `CodeBuddyTransport` 中 `interrupt` 经微任务延迟导致误取消刚启动的新消息的问题，现在打断当前任务后会立即自动发送新消息并正常响应。\n- **同步移动端远程安装 CLI 桥接**：桌面端 `WorkspaceBridge` 新增 `installCli` 动作，支持手机端远程触发安装/更新 CodeBuddy 托管 CLI。"
+    "en": "### CodeBuddy Stream Completeness & Protocol Parity\n- **No More Premature Turn Endings**: Adds trailing ACP update draining after `session/prompt` resolves (extending the drain window when an unclosed `[next-button:...]` / `<reply_suggestion>` tag or empty response is detected) and handles `session_end` notifications for unsolicited turns, preventing truncated replies and swallowed next-step suggestions.\n- **Interrupt, Rewind & Stall Recovery**: Respects CodeBuddy CLI's 500ms cancel barrier with fallback retry, and respawns a clean `codebuddy --acp` subprocess on rewind, 6s cancel grace timeout, and quota auto-rotation so sessions never cross-wire or stall.\n- **Rich Diffs & Native Tool Parity**: Emits structured patches for file edits and writes with real line numbers and syntax-highlighted diffs matching Claude Code and Antigravity; maps native CodeBuddy tools (`Glob`, `WebSearch`, `Agent`, `TodoWrite`, `TaskOutput`, `TaskStop`), fixes Always Allow, `acceptEdits`, `AskUserQuestion`, and `ExitPlanMode`, and surfaces `max_tokens`, `max_turn_requests`, and `refusal` errors explicitly.\n- **Cross-Platform Process & Account Improvements**: Resolves and launches `node.exe` directly on Windows without polluting `HOME`/`USERPROFILE`, filters zero-capacity credit packages, and adds remaining-credits sorting, delete confirmation, and per-account JSON export.\n\n### Unified Account Cards, Official Icon & Per-Model Editing\n- **Uniform Equal-Height Account Cards with Total Credits**: Aligns Antigravity and CodeBuddy account cards across desktop and mobile with equal-height rows and a prominent total credits / aggregate quota summary bar at the top of each quota panel and in the chat quota pill.\n- **Official Antigravity Icon**: Replaces the rocket icon with the official Antigravity logo across desktop and mobile settings and empty states.\n- **Per-Model Editing for Antigravity & CodeBuddy**: Supports editing each model's display name, context window, context options, and reasoning effort levels individually, adding custom models, and preserving customizations on model list refresh.",
+    "zh": "### CodeBuddy 完整性、流式输出与协议对齐\n- **杜绝回复未输出完就结束**：在 `session/prompt` 返回后增加尾部流式排空机制（并在检测到未闭合的 `[next-button:...]` / `<reply_suggestion>` 标签或尚未输出正文时自动延长等待），同时完整处理 `session_end` 通知与后台主动推送消息，彻底解决回复截断、下一步建议按钮被吞或后台回复丢失的问题。\n- **打断、回退与防卡死修复**：适配 CodeBuddy CLI 内部 500ms cancel barrier 并增加兜底重试；回退对话、打断超时（6 秒）或额度自动轮换账号后自动重启干净的 `codebuddy --acp` 子进程，修复串会话无法继续对话与未完成工具卡片永久转圈的问题。\n- **文件 Diff 与原生工具对齐**：支持展示与 Claude Code、Antigravity 一致的 `已编辑 +N -M` 语法高亮 Diff（含真实行号）及新建文件内容；精确映射 `Glob` / `WebSearch` / `Agent` / `TodoWrite` / `TaskOutput` / `TaskStop` 等原生工具，修复 Always Allow、`acceptEdits`、`AskUserQuestion` 回传及 `ExitPlanMode` 计划卡片，并显式提示 `max_tokens`、`max_turn_requests` 与 `refusal` 终止原因。\n- **跨平台进程与账号管理增强**：Windows 下直接解析并启动 `node.exe` 运行 CLI，移除子进程环境变量污染；过滤无效零额度套餐包，支持按剩余积分排序、删除二次确认与单账号 JSON 导出。\n\n### 账号卡片统一、官方图标与模型自定义\n- **所有账号卡片等高统一并显示当前总积分**：重构 Antigravity 与 CodeBuddy 账号卡片（桌面端与移动端同步对齐），同一行等高布局，配额面板顶部直接展示「当前总积分（剩余/总额 · 百分比）」或综合配额，并在顶部配额条与切换列表同步展示。\n- **更换官方 Antigravity 图标**：桌面端与移动端设置侧边栏及空状态页面均替换为官方 Antigravity 图标。\n- **Antigravity 与 CodeBuddy 模型单独编辑**：两个标签页的模型列表均支持点击编辑按钮单独修改单个模型的显示名称、上下文窗口长度、可选上下文档位及思考强度级别，支持新增自定义模型，刷新模型列表时保留所有自定义配置。"
   },
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-setup.exe?sha256=d14fd73ee9e6839d",
-      "size": 27639102,
-      "sha256": "d14fd73ee9e6839d66f0e1be7ca98576eacf7b7bee669810fcddc0d15221af2a",
-      "signature": "351KEPhD25fCUyD+GYtrQW9OlV21d1KAcYQItIXNb2bIUuYG3I/hwib90MK63PYdJDM9QWvSPh8h2ZWAnvADBw=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-setup.exe?sha256=c425582292f8f605",
+      "size": 27637206,
+      "sha256": "c425582292f8f60523f8af3257f124edeb368dd0731ffcf9359688e9e4cc2ade",
+      "signature": "WCjzQ+0TG7Va3aJcwNiNGe2I9nhekutJEK4y3nQIxKRh26GsqWPK0D3QVk2VG3+M5hH9UXSoFQHS5d5GKrAvBw=="
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-mac-arm64.zip?sha256=62bc90243a0416b4",
-      "size": 32322811,
-      "sha256": "62bc90243a0416b4d8ea54e5b2168401ca78dcc7b78001d8a66c9fef739891f3",
-      "signature": "7UtnwFmsX4NIr7WEVW61sIVHfIn/CZL/TI1yxXN4Yj7Vei2YKqJuYbGAR0IR2fjIZ8vwMNM9NSKiAGlqY8YOAQ=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-mac-arm64.zip?sha256=31dd0c45d93896a5",
+      "size": 32317443,
+      "sha256": "31dd0c45d93896a5ae64c70f366dec97ac8b39111f6c5a7e4f4a6595dd3bbbb1",
+      "signature": "NHsaPpfe5xjt8h9LHinVDFrbyAy5uqmMTJ9XyRfupDbqxYHbVMaeBl9izeLhibTXTrF06ZLk9P9EnIuukOQTBA=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-mac-x64.zip?sha256=ccce70dfb20d8533",
-      "size": 34020717,
-      "sha256": "ccce70dfb20d8533b9f509f0489a7b0a28fda29bc59a9fcbffa5c3a1b1459bef",
-      "signature": "THjp12GDxxfjJS5EDuCpFx9xORrBJ2VBXfRWV3NZc8JABiBFDRh9GQoGk9kxa/+GDQ/TpeWbbgwT+En/U70iAA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-mac-x64.zip?sha256=fbd49888cb6fbaeb",
+      "size": 34020429,
+      "sha256": "fbd49888cb6fbaebb86b47c0660842c1b142aad7c383052e2f1de84ed99f0db4",
+      "signature": "dBRx51oy8n19rd/s5KMO/yXFv6RZJP1H6+EZxP9oVh5rEjRbmEf/1OOvS8Q/vgxSqImI/uQUuipJu90ZOBpgDA=="
     }
   },
   "downloads": {
     "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-setup.exe?sha256=d14fd73ee9e6839d",
-      "size": 27639102,
-      "sha256": "d14fd73ee9e6839d66f0e1be7ca98576eacf7b7bee669810fcddc0d15221af2a"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-setup.exe?sha256=c425582292f8f605",
+      "size": 27637206,
+      "sha256": "c425582292f8f60523f8af3257f124edeb368dd0731ffcf9359688e9e4cc2ade"
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-arm64.dmg?sha256=937b44abf074f1be",
-      "size": 22889829,
-      "sha256": "937b44abf074f1be26d55814625250bf5a600461aeb5fdaef51bcd23e1c08481"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-arm64.dmg?sha256=4a8ce4624b545dee",
+      "size": 22879957,
+      "sha256": "4a8ce4624b545deec95e6ac35721b0b759c7e33918fae1e92ea029d96a71dc00"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.14/LangshenAgent-2.0.14-x64.dmg?sha256=498a88b9f882f5c3",
-      "size": 25543076,
-      "sha256": "498a88b9f882f5c3eca86b7c0dfa8b99d5358c7318ffa9de200eaf9cdb0981f7"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.15/LangshenAgent-2.0.15-x64.dmg?sha256=9d107cdd23f3ba94",
+      "size": 25545112,
+      "sha256": "9d107cdd23f3ba94eaf23966f255dd7b8358d54c686cac405db3c88dd0f021f0"
     }
   }
 }
