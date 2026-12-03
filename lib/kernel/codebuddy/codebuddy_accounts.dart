@@ -271,6 +271,53 @@ class CodeBuddyQuotaSnapshot {
   };
 }
 
+/// Multi-account scheduling strategy for CodeBuddy requests.
+enum CodeBuddyRotationMode {
+  off(
+    id: 'off',
+    label: '固定账号',
+    description: '始终使用当前选中的账号，不自动切换',
+  ),
+  onQuotaExhausted(
+    id: 'onQuotaExhausted',
+    label: '限额切换',
+    description: '当前账号积分耗尽或触发限额报错时，自动切换到可用账号并重试',
+  ),
+  random(
+    id: 'random',
+    label: '随机轮询',
+    description: '每次请求从可用账号中随机选取（跳过已耗尽与限流冷却账号），遇限额自动换号重试',
+  ),
+  roundRobin(
+    id: 'roundRobin',
+    label: '顺序轮询',
+    description: '每次请求按账号顺序轮流切换（跳过已耗尽与限流冷却账号），遇限额自动换号重试',
+  );
+
+  const CodeBuddyRotationMode({
+    required this.id,
+    required this.label,
+    required this.description,
+  });
+
+  final String id;
+  final String label;
+  final String description;
+
+  static CodeBuddyRotationMode parse(
+    Object? raw, {
+    bool legacyAutoRotate = false,
+  }) {
+    final text = raw?.toString().trim();
+    for (final mode in values) {
+      if (mode.id == text) return mode;
+    }
+    return legacyAutoRotate
+        ? CodeBuddyRotationMode.onQuotaExhausted
+        : CodeBuddyRotationMode.off;
+  }
+}
+
 /// A saved CodeBuddy account (imported from JSON or added via OAuth QR login).
 class CodeBuddyAccount {
   const CodeBuddyAccount({
@@ -492,7 +539,9 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   int _autoCheckinHour = 9;
   int _autoCheckinMinute = 0;
   String? _lastAutoCheckinDate;
-  bool _autoRotateOnQuotaExhausted = false;
+  CodeBuddyRotationMode _rotationMode = CodeBuddyRotationMode.off;
+  final Map<String, DateTime> _rateLimitCooldowns = {};
+  final math.Random _random = math.Random();
 
   bool get enabled => _enabled;
   List<CodeBuddyAccount> get accounts => List.unmodifiable(_accounts);
@@ -507,7 +556,9 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   int get autoCheckinHour => _autoCheckinHour;
   int get autoCheckinMinute => _autoCheckinMinute;
   String? get lastAutoCheckinDate => _lastAutoCheckinDate;
-  bool get autoRotateOnQuotaExhausted => _autoRotateOnQuotaExhausted;
+  CodeBuddyRotationMode get rotationMode => _rotationMode;
+  bool get autoRotateOnQuotaExhausted =>
+      _rotationMode != CodeBuddyRotationMode.off;
   String get autoCheckinTimeLabel =>
       '${_autoCheckinHour.toString().padLeft(2, '0')}:'
       '${_autoCheckinMinute.toString().padLeft(2, '0')}';
@@ -542,9 +593,12 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   /// account under `<dataDir>/codebuddy/accounts/<id>/.codebuddy` WITHOUT
   /// overriding `HOME` / `USERPROFILE` (which would break `git`, `ssh`, `gh`,
   /// `npm`, `go`, `flutter`, `~/`, etc. inside Bash tool calls).
-  Map<String, String> envForActiveAccount() {
-    final active = activeAccount;
-    final isolatedHome = storage.isolatedHomeDirFor(active?.id);
+  Map<String, String> envForActiveAccount() => envForAccount(activeAccount);
+
+  /// Isolated environment variables for [account] (or no account credentials
+  /// when null).
+  Map<String, String> envForAccount(CodeBuddyAccount? account) {
+    final isolatedHome = storage.isolatedHomeDirFor(account?.id);
     final configDir = isolatedHome == null ? null : '$isolatedHome/.codebuddy';
     final env = <String, String>{
       if (configDir != null) ...{
@@ -552,13 +606,13 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
         'WORKBUDDY_CONFIG_DIR': configDir,
         'CODEBUDDY_HOME': configDir,
       },
-      if (active != null) ...{
-        'CODEBUDDY_AUTH_TOKEN': active.accessToken,
-        'CODEBUDDY_INTERNET_ENVIRONMENT': active.variant.internetEnvironment,
-        'CODEBUDDY_BASE_URL': ?active.variant.cliBaseUrl,
+      if (account != null) ...{
+        'CODEBUDDY_AUTH_TOKEN': account.accessToken,
+        'CODEBUDDY_INTERNET_ENVIRONMENT': account.variant.internetEnvironment,
+        'CODEBUDDY_BASE_URL': ?account.variant.cliBaseUrl,
       },
     };
-    final proxy = effectiveProxyFor(active);
+    final proxy = effectiveProxyFor(account);
     if (proxy != null) {
       env['HTTP_PROXY'] = proxy;
       env['HTTPS_PROXY'] = proxy;
@@ -634,33 +688,240 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setAutoRotateOnQuotaExhausted(bool enabled) {
-    if (_autoRotateOnQuotaExhausted == enabled) return;
-    _autoRotateOnQuotaExhausted = enabled;
+  void setRotationMode(CodeBuddyRotationMode mode) {
+    if (_rotationMode == mode) return;
+    _rotationMode = mode;
     _save();
     notifyListeners();
   }
 
+  void setAutoRotateOnQuotaExhausted(bool enabled) {
+    if (enabled) {
+      if (_rotationMode == CodeBuddyRotationMode.off) {
+        setRotationMode(CodeBuddyRotationMode.onQuotaExhausted);
+      }
+    } else {
+      setRotationMode(CodeBuddyRotationMode.off);
+    }
+  }
+
+  /// Marks [id] as temporarily rate-limited so request scheduling skips it
+  /// until [duration] elapses without wiping its cached credit balance.
+  void markRateLimited(
+    String id, {
+    Duration duration = const Duration(minutes: 2),
+    DateTime? now,
+  }) {
+    final base = now ?? DateTime.now();
+    _rateLimitCooldowns[id] = base.add(duration);
+  }
+
+  /// Whether [id] is currently in a temporary rate-limit cooldown window.
+  bool isCoolingDown(String id, {DateTime? now}) {
+    final until = _rateLimitCooldowns[id];
+    if (until == null) return false;
+    if ((now ?? DateTime.now()).isAfter(until)) {
+      _rateLimitCooldowns.remove(id);
+      return false;
+    }
+    return true;
+  }
+
+  void clearCooldown(String id) {
+    _rateLimitCooldowns.remove(id);
+  }
+
+  bool _isExhausted(CodeBuddyAccount acc) {
+    final q = acc.quota;
+    return q != null &&
+        q.error == null &&
+        q.effectiveTotal > 0 &&
+        q.effectiveRemaining <= 0;
+  }
+
+  bool _isAvailable(CodeBuddyAccount acc, {DateTime? now}) =>
+      !isCoolingDown(acc.id, now: now) && !_isExhausted(acc);
+
+  /// Returns eligible accounts in [_accounts] order, preferring Tier-1
+  /// (healthy remaining quota or unfetched quota) and [preferredVariant] first.
+  List<CodeBuddyAccount> _eligibleCandidates({
+    Set<String> excludeIds = const {},
+    CodeBuddyVariant? preferredVariant,
+    DateTime? now,
+  }) {
+    List<CodeBuddyAccount> filter(
+      Iterable<CodeBuddyAccount> source, {
+      required bool allowQuotaError,
+    }) => [
+      for (final acc in source)
+        if (!excludeIds.contains(acc.id) &&
+            _isAvailable(acc, now: now) &&
+            (allowQuotaError || acc.quota?.error == null))
+          acc,
+    ];
+
+    if (preferredVariant != null) {
+      final sameTier1 = filter(
+        _accounts.where((a) => a.variant == preferredVariant),
+        allowQuotaError: false,
+      );
+      if (sameTier1.isNotEmpty) return sameTier1;
+    }
+    final allTier1 = filter(_accounts, allowQuotaError: false);
+    if (allTier1.isNotEmpty) return allTier1;
+
+    if (preferredVariant != null) {
+      final sameTier2 = filter(
+        _accounts.where((a) => a.variant == preferredVariant),
+        allowQuotaError: true,
+      );
+      if (sameTier2.isNotEmpty) return sameTier2;
+    }
+    return filter(_accounts, allowQuotaError: true);
+  }
+
+  /// Selects and activates an account for an outgoing CodeBuddy request
+  /// according to [rotationMode].
+  ///
+  /// - [CodeBuddyRotationMode.off]: keeps [activeAccount].
+  /// - [CodeBuddyRotationMode.onQuotaExhausted]: keeps [activeAccount] if
+  ///   available, otherwise rotates to the best available account.
+  /// - [CodeBuddyRotationMode.random]: randomly picks an available account
+  ///   (avoiding repeating [currentAccountId] when at least 2 healthy accounts
+  ///   exist).
+  /// - [CodeBuddyRotationMode.roundRobin]: advances sequentially through
+  ///   available accounts in list order.
+  CodeBuddyAccount? pickAccountForRequest({
+    String? currentAccountId,
+    Set<String> excludeIds = const {},
+    math.Random? random,
+    DateTime? now,
+  }) {
+    if (_accounts.isEmpty) return null;
+    final current = activeAccount;
+    if (_rotationMode == CodeBuddyRotationMode.off) {
+      return current;
+    }
+
+    if (_rotationMode == CodeBuddyRotationMode.onQuotaExhausted) {
+      if (current != null &&
+          !excludeIds.contains(current.id) &&
+          _isAvailable(current, now: now)) {
+        return current;
+      }
+      return rotateToNextAvailableAccount(
+        exhaustedAccountId: current?.id,
+        excludeIds: excludeIds,
+        random: random,
+        now: now,
+      ) ?? current;
+    }
+
+    final candidates = _eligibleCandidates(
+      excludeIds: excludeIds,
+      preferredVariant: current?.variant,
+      now: now,
+    );
+    if (candidates.isEmpty) {
+      return current != null && !excludeIds.contains(current.id)
+          ? current
+          : null;
+    }
+
+    final anchorId = currentAccountId ?? current?.id;
+    late final CodeBuddyAccount picked;
+    if (_rotationMode == CodeBuddyRotationMode.random) {
+      final pool = anchorId != null && candidates.length >= 2
+          ? [
+              for (final acc in candidates)
+                if (acc.id != anchorId) acc,
+            ]
+          : candidates;
+      final effectivePool = pool.isEmpty ? candidates : pool;
+      final rng = random ?? _random;
+      picked = effectivePool[rng.nextInt(effectivePool.length)];
+    } else {
+      // Round-robin: pick the first eligible account strictly after anchorId
+      // in _accounts order, wrapping around to the start.
+      final anchorIndex = anchorId == null
+          ? -1
+          : _accounts.indexWhere((a) => a.id == anchorId);
+      final candidateIds = {for (final c in candidates) c.id};
+      CodeBuddyAccount? next;
+      if (anchorIndex >= 0) {
+        for (var offset = 1; offset <= _accounts.length; offset++) {
+          final acc = _accounts[(anchorIndex + offset) % _accounts.length];
+          if (candidateIds.contains(acc.id)) {
+            next = acc;
+            break;
+          }
+        }
+      }
+      picked = next ?? candidates.first;
+    }
+
+    if (picked.id != _activeId) {
+      setActive(picked.id);
+    } else {
+      final idx = _accounts.indexWhere((a) => a.id == picked.id);
+      if (idx >= 0) {
+        _accounts[idx] = _accounts[idx].copyWith(
+          lastSwitchedAt: (now ?? DateTime.now()).millisecondsSinceEpoch,
+        );
+        _save();
+      }
+    }
+    return activeAccount;
+  }
+
   /// Switches to the next available account when the current one runs out of
-  /// quota. Prefers accounts of the same variant with the highest remaining
-  /// quota, then other variants with remaining quota, and finally accounts
-  /// whose quota has not been fetched yet. Returns the new active account, or
-  /// `null` if no candidate is available.
-  CodeBuddyAccount? rotateToNextAvailableAccount({String? exhaustedAccountId}) {
+  /// quota or hits a rate limit. Respects [rotationMode] (`random` picks
+  /// randomly among healthy accounts; `roundRobin` picks next in order;
+  /// `onQuotaExhausted` prefers the highest remaining quota). Returns the new
+  /// active account, or `null` if no candidate is available.
+  CodeBuddyAccount? rotateToNextAvailableAccount({
+    String? exhaustedAccountId,
+    Set<String> excludeIds = const {},
+    math.Random? random,
+    DateTime? now,
+  }) {
     if (_accounts.length < 2) return null;
     final current = activeAccount;
     final skipId = exhaustedAccountId ?? current?.id;
-    final preferredVariant = current?.variant;
-
-    final candidates = [
-      for (final acc in _accounts)
-        if (acc.id != skipId) acc,
-    ];
+    final excluded = {
+      ...excludeIds,
+      ?skipId,
+    };
+    final candidates = _eligibleCandidates(
+      excludeIds: excluded,
+      preferredVariant: current?.variant,
+      now: now,
+    );
     if (candidates.isEmpty) return null;
 
-    CodeBuddyAccount? pickBest(Iterable<CodeBuddyAccount> pool) {
+    late final CodeBuddyAccount next;
+    if (_rotationMode == CodeBuddyRotationMode.random) {
+      final rng = random ?? _random;
+      next = candidates[rng.nextInt(candidates.length)];
+    } else if (_rotationMode == CodeBuddyRotationMode.roundRobin) {
+      final anchorIndex = skipId == null
+          ? -1
+          : _accounts.indexWhere((a) => a.id == skipId);
+      final candidateIds = {for (final c in candidates) c.id};
+      CodeBuddyAccount? chosen;
+      if (anchorIndex >= 0) {
+        for (var offset = 1; offset <= _accounts.length; offset++) {
+          final acc = _accounts[(anchorIndex + offset) % _accounts.length];
+          if (candidateIds.contains(acc.id)) {
+            chosen = acc;
+            break;
+          }
+        }
+      }
+      next = chosen ?? candidates.first;
+    } else {
       final withQuota = [
-        for (final acc in pool)
+        for (final acc in candidates)
           if (acc.quota != null &&
               acc.quota!.error == null &&
               acc.quota!.effectiveRemaining > 0)
@@ -674,21 +935,14 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
           if (byRemain != 0) return byRemain;
           return (a.lastSwitchedAt ?? 0).compareTo(b.lastSwitchedAt ?? 0);
         });
-        return withQuota.first;
+        next = withQuota.first;
+      } else {
+        next = candidates.firstWhere(
+          (acc) => acc.quota == null,
+          orElse: () => candidates.first,
+        );
       }
-      // Fall back to an account whose quota hasn't been fetched yet.
-      for (final acc in pool) {
-        if (acc.quota == null) return acc;
-      }
-      return null;
     }
-
-    CodeBuddyAccount? next;
-    if (preferredVariant != null) {
-      next = pickBest(candidates.where((a) => a.variant == preferredVariant));
-    }
-    next ??= pickBest(candidates);
-    if (next == null) return null;
 
     setActive(next.id);
     return activeAccount;
@@ -736,8 +990,11 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
     final idx = _accounts.indexWhere((a) => a.id == id);
     if (idx < 0) return;
     _accounts[idx] = _accounts[idx].copyWith(quota: quota);
+    if (quota.error == null && quota.effectiveRemaining > 0) {
+      _rateLimitCooldowns.remove(id);
+    }
     final shouldRotate =
-        _autoRotateOnQuotaExhausted &&
+        autoRotateOnQuotaExhausted &&
         activeAccount?.id == id &&
         quota.error == null &&
         quota.effectiveTotal > 0 &&
@@ -906,10 +1163,10 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
             .clamp(0, 59);
       }
       _lastAutoCheckinDate = decoded['lastAutoCheckinDate'] as String?;
-      _autoRotateOnQuotaExhausted =
-          decoded['autoRotateOnQuotaExhausted'] is bool
-          ? decoded['autoRotateOnQuotaExhausted'] as bool
-          : false;
+      _rotationMode = CodeBuddyRotationMode.parse(
+        decoded['rotationMode'],
+        legacyAutoRotate: decoded['autoRotateOnQuotaExhausted'] == true,
+      );
       if (decoded['models'] case final List rawModels) {
         _models = [
           for (final item in rawModels)
@@ -947,7 +1204,10 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
       'autoCheckinMinute': _autoCheckinMinute,
       if (_lastAutoCheckinDate != null)
         'lastAutoCheckinDate': _lastAutoCheckinDate,
-      if (_autoRotateOnQuotaExhausted) 'autoRotateOnQuotaExhausted': true,
+      if (_rotationMode != CodeBuddyRotationMode.off) ...{
+        'rotationMode': _rotationMode.id,
+        'autoRotateOnQuotaExhausted': true,
+      },
       'models': [for (final m in _models) m.toJson()],
       'accounts': [for (final acc in _accounts) acc.toJson()],
     });

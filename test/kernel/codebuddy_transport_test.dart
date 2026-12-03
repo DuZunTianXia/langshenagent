@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:bao_agent/bao_agent.dart' show SessionStore;
 import 'package:bao_remote/acp.dart';
@@ -7,9 +8,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:langshenagent/chat/chat_models.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_translator.dart';
 import 'package:langshenagent/kernel/claude_code/claude_code_transport.dart';
+import 'package:langshenagent/kernel/claude_code/turn_stats.dart';
+import 'package:langshenagent/kernel/codebuddy/codebuddy_accounts.dart';
 import 'package:langshenagent/kernel/codebuddy/codebuddy_process_io.dart';
 import 'package:langshenagent/kernel/codebuddy/codebuddy_transport_io.dart';
 import 'package:langshenagent/kernel/kernel_event.dart';
+import 'package:langshenagent/usage/agy_usage_meter.dart';
+import 'package:langshenagent/usage/usage_record.dart';
 
 class _FakeAcpTransport implements AcpTransport {
   final StreamController<Map<String, Object?>> _incoming =
@@ -2162,6 +2167,410 @@ void main() {
       expect(maxTokensResult['is_error'], isTrue);
       expect(maxTokensResult['stop_reason'], 'max_tokens');
       expect('${maxTokensResult['result']}', contains('max_tokens'));
+
+      await sub.cancel();
+      transport.close();
+    },
+  );
+
+  test(
+    'CodeBuddyTransport rotates accounts per request in random mode and transparently retries on 429 rate limit',
+    () async {
+      final accounts = CodeBuddyAccountsStore(persist: false);
+      accounts.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'acc-1',
+          nickname: 'Alpha',
+          accessToken: 'tok-1',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 1000, remaining: 500, used: 500),
+        ),
+        activate: true,
+      );
+      accounts.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'acc-2',
+          nickname: 'Beta',
+          accessToken: 'tok-2',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 1000, remaining: 600, used: 400),
+        ),
+      );
+      accounts.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'acc-3',
+          nickname: 'Gamma',
+          accessToken: 'tok-3',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 1000, remaining: 700, used: 300),
+        ),
+      );
+      accounts.setRotationMode(CodeBuddyRotationMode.random);
+
+      final spawnedForAccount = <String>[];
+      final promptAccounts = <String>[];
+      var rateLimitedOnce = false;
+      var sessionSeq = 0;
+
+      _FakeAcpTransport makeFake(String accountId) {
+        final fake = _FakeAcpTransport();
+        fake.onWrite = (msg) {
+          final id = msg['id'];
+          final method = msg['method'];
+          if (method == 'initialize') {
+            fake.respond(id, {'protocolVersion': 1});
+          } else if (method == 'session/new') {
+            fake.respond(id, {'sessionId': 'cb-rot-${++sessionSeq}'});
+          } else if (method == 'session/prompt') {
+            promptAccounts.add(accountId);
+            final params = (msg['params'] as Map).cast<String, Object?>();
+            final sid = params['sessionId'] as String;
+            if (!rateLimitedOnce && promptAccounts.length == 2) {
+              rateLimitedOnce = true;
+              fake.respond(id, {
+                'stopReason': 'error',
+                'error': {'message': 'HTTP 429 Too Many Requests: rate limit'},
+              });
+              return;
+            }
+            fake.notify('session/update', {
+              'sessionId': sid,
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Reply from $accountId'},
+              },
+            });
+            fake.respond(id, {'stopReason': 'end_turn'});
+          } else if (id != null) {
+            fake.respond(id, const {});
+          }
+        };
+        return fake;
+      }
+
+      spawnedForAccount.add('acc-1');
+      final initialAcp = makeFake('acc-1');
+      final events = <Map<String, Object?>>[];
+      final transport = CodeBuddyTransport.forTest(
+        const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+        initialAcp,
+        accountsStore: accounts,
+        initialAccountId: 'acc-1',
+        freshlyPickedAtStartup: true,
+        random: math.Random(7),
+        spawnTransport: () async {
+          final activeId = accounts.activeAccount!.id;
+          spawnedForAccount.add(activeId);
+          return makeFake(activeId);
+        },
+      );
+      final sub = transport.messages.listen(events.add);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Turn 1 uses the startup-picked account (acc-1) without redundant respawn.
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-rot-1',
+        'message': {'role': 'user', 'content': 'First question'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(promptAccounts, ['acc-1']);
+      expect(spawnedForAccount, ['acc-1']);
+
+      // Turn 2 rotates randomly to another account, hits 429 on first attempt,
+      // cools that account down (preserving its cached credits), and transparently
+      // retries on a third account — returning success with zero error result!
+      events.clear();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-rot-2',
+        'message': {'role': 'user', 'content': 'Second question'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(promptAccounts.length, 3);
+      final failedAccountId = promptAccounts[1];
+      final retriedAccountId = promptAccounts[2];
+      expect(failedAccountId, isNot('acc-1'));
+      expect(retriedAccountId, isNot(failedAccountId));
+      // Rate-limited account is cooled down, NOT zeroed to 0 credits.
+      expect(accounts.isCoolingDown(failedAccountId), isTrue);
+      expect(
+        accounts.accounts
+            .firstWhere((a) => a.id == failedAccountId)
+            .quota!
+            .remaining,
+        greaterThan(0),
+      );
+      // Turn 2 succeeded transparently without emitting an error result.
+      final results = events.where((e) => e['type'] == 'result').toList();
+      expect(results, hasLength(1));
+      expect(results.single['is_error'], isFalse);
+      expect(
+        events.any(
+          (e) =>
+              e['type'] == 'assistant' &&
+              '${e['message']}'.contains('Reply from $retriedAccountId'),
+        ),
+        isTrue,
+      );
+
+      await sub.cancel();
+      transport.close();
+    },
+  );
+
+  test(
+    'CodeBuddyTransport reports per-turn credits (ACP turnUsage & quota delta fallback), TurnStats persists credits, and AgyUsageMeter records codebuddy protocol',
+    () async {
+      final accounts = CodeBuddyAccountsStore(persist: false);
+      accounts.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cb-cred-1',
+          nickname: 'CreditsUser',
+          accessToken: 'tok-c1',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 1000, remaining: 500, used: 500),
+        ),
+        activate: true,
+      );
+
+      final acp = _FakeAcpTransport();
+      var promptNo = 0;
+      acp.onWrite = (msg) {
+        final id = msg['id'];
+        final method = msg['method'];
+        if (method == 'initialize') {
+          acp.respond(id, {'protocolVersion': 1});
+        } else if (method == 'session/new') {
+          acp.respond(id, {'sessionId': 'cb-cred-s1'});
+        } else if (method == 'session/prompt') {
+          promptNo++;
+          if (promptNo == 1) {
+            // Turn 1: ACP usage_update supplies turnUsage credits & billing tokens.
+            acp.notify('session/update', {
+              'sessionId': 'cb-cred-s1',
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Done with turn 1'},
+              },
+            });
+            acp.notify('session/update', {
+              'sessionId': 'cb-cred-s1',
+              'update': {
+                'sessionUpdate': 'usage_update',
+                'used': 1200,
+                'size': 200000,
+                '_meta': {
+                  'codebuddy.ai/turnUsage': {
+                    'version': 1,
+                    'scope': 'turn',
+                    'kind': 'snapshot',
+                    'total': {
+                      'credits': 1.25,
+                      'creditStatus': 'known',
+                      'usage': {
+                        'input_tokens': 1000,
+                        'output_tokens': 250,
+                        'cache_read_input_tokens': 300,
+                        'cache_creation_input_tokens': 50,
+                      },
+                    },
+                  },
+                },
+              },
+            });
+            acp.respond(id, {'stopReason': 'end_turn'});
+          } else {
+            // Turn 2: ACP omits credits -> fallback measures quota delta (500 -> 496.5 = 3.5).
+            acp.notify('session/update', {
+              'sessionId': 'cb-cred-s1',
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Done with turn 2'},
+              },
+            });
+            acp.respond(id, {'stopReason': 'end_turn'});
+          }
+        } else if (id != null) {
+          acp.respond(id, const {});
+        }
+      };
+
+      final recordedCalls = <UsageCall>[];
+      final meter = AgyUsageMeter(
+        record: (call, {trace}) => recordedCalls.add(call),
+        session: () => 'sess-cb-usage',
+        provider: 'codebuddy',
+        providerName: 'CodeBuddy',
+        protocol: 'codebuddy',
+        defaultModel: 'codebuddy',
+      );
+
+      final events = <Map<String, Object?>>[];
+      final transport = CodeBuddyTransport.forTest(
+        const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+        acp,
+        accountsStore: accounts,
+        quotaFetcher: (account, {proxy}) async => (
+          account: account,
+          quota: const CodeBuddyQuotaSnapshot(
+            total: 1000,
+            remaining: 496.5,
+            used: 503.5,
+          ),
+        ),
+      );
+      final sub = transport.messages.listen((m) {
+        events.add(m);
+        meter.receive(m);
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Turn 1
+      meter.requested();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-cred-1',
+        'message': {'role': 'user', 'content': 'Turn 1'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final res1 = events.firstWhere((e) => e['type'] == 'result');
+      expect(res1['credits'], 1.25);
+      final usage1 = (res1['usage'] as Map).cast<String, Object?>();
+      expect(usage1['input_tokens'], 1000);
+      expect(usage1['output_tokens'], 250);
+      expect(recordedCalls, hasLength(1));
+      expect(recordedCalls.first.protocol, 'codebuddy');
+      expect(recordedCalls.first.model, 'glm-5.3-flash');
+      expect(recordedCalls.first.input, 1000);
+      expect(recordedCalls.first.output, 250);
+
+      // Turn 2 (fallback quota delta: 500 - 496.5 = 3.5)
+      events.clear();
+      meter.requested();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-cred-2',
+        'message': {'role': 'user', 'content': 'Turn 2'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      final res2 = events.firstWhere((e) => e['type'] == 'result');
+      expect(res2['credits'], 3.5);
+      // Even when turn 2 reports 0 tokens, streamed text still records into UsageLedger!
+      expect(recordedCalls, hasLength(2));
+      expect(recordedCalls[1].protocol, 'codebuddy');
+
+      // TurnStats persistence round-trip preserves credits.
+      final encoded = TurnStats.encode('t-1', (
+        worked: const Duration(seconds: 4),
+        usage: const TurnUsage(inputTokens: 1000, outputTokens: 250, credits: 3.5),
+      ));
+      final decoded = TurnStats.decode([encoded]);
+      expect(decoded['t-1']?.usage?.credits, 3.5);
+
+      await sub.cancel();
+      transport.close();
+    },
+  );
+
+  test(
+    'CodeBuddyTransport auto-refreshes OAuth token on 401 auth error, respawns, and transparently retries',
+    () async {
+      final accounts = CodeBuddyAccountsStore(persist: false);
+      accounts.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cb-auth-1',
+          nickname: 'ExpiredTokenUser',
+          accessToken: 'old-expired-token',
+          refreshToken: 'rt-valid-1',
+          variant: CodeBuddyVariant.cn,
+        ),
+        activate: true,
+      );
+
+      var promptAttempts = 0;
+      var refreshCalls = 0;
+      var sessionSeq = 0;
+
+      _FakeAcpTransport makeFake(String tokenLabel) {
+        final fake = _FakeAcpTransport();
+        fake.onWrite = (msg) {
+          final id = msg['id'];
+          final method = msg['method'];
+          if (method == 'initialize') {
+            fake.respond(id, {'protocolVersion': 1});
+          } else if (method == 'session/new') {
+            fake.respond(id, {'sessionId': 'cb-auth-s-${++sessionSeq}'});
+          } else if (method == 'session/prompt') {
+            promptAttempts++;
+            final params = (msg['params'] as Map).cast<String, Object?>();
+            final sid = params['sessionId'] as String;
+            if (promptAttempts == 1) {
+              fake.respond(id, {
+                'stopReason': 'error',
+                'error': {'message': 'HTTP 401 Unauthorized: token expired'},
+              });
+              return;
+            }
+            fake.notify('session/update', {
+              'sessionId': sid,
+              'update': {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Recovered with $tokenLabel'},
+              },
+            });
+            fake.respond(id, {'stopReason': 'end_turn'});
+          } else if (id != null) {
+            fake.respond(id, const {});
+          }
+        };
+        return fake;
+      }
+
+      final events = <Map<String, Object?>>[];
+      final transport = CodeBuddyTransport.forTest(
+        const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+        makeFake('old-expired-token'),
+        accountsStore: accounts,
+        initialAccountId: 'cb-auth-1',
+        tokenRefresher: (account, {proxy}) async {
+          refreshCalls++;
+          return account.copyWith(
+            accessToken: 'fresh-token-2',
+            expiresAt: DateTime.now()
+                .add(const Duration(hours: 2))
+                .millisecondsSinceEpoch,
+          );
+        },
+        spawnTransport: () async => makeFake(accounts.activeAccount!.accessToken),
+      );
+      final sub = transport.messages.listen(events.add);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-auth-1',
+        'message': {'role': 'user', 'content': 'Hello after idle'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(refreshCalls, 1);
+      expect(promptAttempts, 2);
+      expect(accounts.activeAccount?.accessToken, 'fresh-token-2');
+      final results = events.where((e) => e['type'] == 'result').toList();
+      expect(results, hasLength(1));
+      expect(results.single['is_error'], isFalse);
+      expect(
+        events.any(
+          (e) =>
+              e['type'] == 'assistant' &&
+              '${e['message']}'.contains('Recovered with fresh-token-2'),
+        ),
+        isTrue,
+      );
 
       await sub.cancel();
       transport.close();

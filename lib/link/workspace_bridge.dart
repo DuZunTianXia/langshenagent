@@ -2556,6 +2556,7 @@ class WorkspaceBridge {
         if (store.lastAutoCheckinDate != null)
           'lastAutoCheckinDate': store.lastAutoCheckinDate,
         'autoRotateOnQuotaExhausted': store.autoRotateOnQuotaExhausted,
+        'rotationMode': store.rotationMode.id,
         'accounts': [
           for (final a in store.accounts)
             {
@@ -2718,6 +2719,35 @@ class WorkspaceBridge {
           store.updateQuota(acc.id, res.quota);
         }
         return {'ok': true, 'state': serializeState()};
+      case 'refreshToken':
+        final id = params['id'] as String?;
+        final targets = id == null
+            ? store.accounts
+            : [
+                for (final a in store.accounts)
+                  if (a.id == id) a,
+              ];
+        var refreshedCount = 0;
+        var failedCount = 0;
+        for (final acc in targets) {
+          final updated = await refreshCodeBuddyToken(
+            acc,
+            proxy: store.effectiveProxyFor(acc),
+          );
+          if (updated != null) {
+            store.upsertAccount(updated);
+            store.clearCooldown(acc.id);
+            refreshedCount++;
+          } else {
+            failedCount++;
+          }
+        }
+        return {
+          'ok': refreshedCount > 0 || targets.isEmpty,
+          'refreshed': refreshedCount,
+          'failed': failedCount,
+          'state': serializeState(),
+        };
       case 'importJson':
         final text = params['json'] as String? ?? '';
         final result = store.importJson(text);
@@ -2846,6 +2876,9 @@ class WorkspaceBridge {
         return {'ok': true, 'state': serializeState()};
       case 'setAutoRotate':
         store.setAutoRotateOnQuotaExhausted(params['enabled'] == true);
+        return {'ok': true, 'state': serializeState()};
+      case 'setRotationMode':
+        store.setRotationMode(CodeBuddyRotationMode.parse(params['mode']));
         return {'ok': true, 'state': serializeState()};
       default:
         throw LinkRemoteException('bad', 'Unknown codebuddy action: $action');

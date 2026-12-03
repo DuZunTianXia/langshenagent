@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -38,7 +40,7 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
   bool _autoCheckinEnabled = false;
   int _autoCheckinHour = 9;
   int _autoCheckinMinute = 0;
-  bool _autoRotateOnQuotaExhausted = false;
+  String _rotationMode = 'off';
   List<Map<String, Object?>> _models = const [];
   List<Map<String, Object?>> _accounts = const [];
 
@@ -67,7 +69,17 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
     _activeId = state['activeId'] as String?;
     _globalProxy = (state['globalProxy'] as String?) ?? '';
     _autoCheckinEnabled = state['autoCheckinEnabled'] == true;
-    _autoRotateOnQuotaExhausted = state['autoRotateOnQuotaExhausted'] == true;
+    final rawMode = state['rotationMode'] as String?;
+    if (rawMode == 'off' ||
+        rawMode == 'onQuotaExhausted' ||
+        rawMode == 'random' ||
+        rawMode == 'roundRobin') {
+      _rotationMode = rawMode!;
+    } else {
+      _rotationMode = state['autoRotateOnQuotaExhausted'] == true
+          ? 'onQuotaExhausted'
+          : 'off';
+    }
     if (state['autoCheckinHour'] is num) {
       _autoCheckinHour = (state['autoCheckinHour'] as num).toInt().clamp(0, 23);
     }
@@ -161,22 +173,49 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
     }
   }
 
-  Future<void> _setAutoRotate(bool enabled) async {
+  static const List<({String id, String label, String desc})> _rotationModes = [
+    (id: 'off', label: '固定账号', desc: '始终使用当前选中的账号，不自动切换'),
+    (
+      id: 'onQuotaExhausted',
+      label: '限额切换',
+      desc: '积分耗尽或触发限额时自动切换至可用账号并重试',
+    ),
+    (
+      id: 'random',
+      label: '随机轮询',
+      desc: '每次请求随机选取可用账号，遇限额自动换号重试',
+    ),
+    (
+      id: 'roundRobin',
+      label: '顺序轮询',
+      desc: '每次请求按顺序轮流切换可用账号，遇限额自动换号重试',
+    ),
+  ];
+
+  String get _rotationModeDescription => _rotationModes
+      .firstWhere(
+        (m) => m.id == _rotationMode,
+        orElse: () => _rotationModes.first,
+      )
+      .desc;
+
+  Future<void> _setRotationMode(String mode) async {
+    if (_rotationMode == mode) return;
     try {
       final res = await widget.link.codebuddy({
-        'action': 'setAutoRotate',
-        'enabled': enabled,
+        'action': 'setRotationMode',
+        'mode': mode,
       });
       if (!mounted) return;
       if (res['state'] case final Map state) {
         setState(() => _applyState(state.cast<String, Object?>()));
+      } else {
+        setState(() => _rotationMode = mode);
       }
-      showBToast(
-        context,
-        _autoRotateOnQuotaExhausted
-            ? '已开启额度用尽自动轮换账号'
-            : '已关闭额度用尽自动轮换账号',
-      );
+      final label = _rotationModes
+          .firstWhere((m) => m.id == _rotationMode, orElse: () => _rotationModes.first)
+          .label;
+      showBToast(context, '已切换账号策略：$label');
     } on Object catch (error) {
       if (mounted) showBToast(context, '设置失败：$error', isError: true);
     }
@@ -230,6 +269,32 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
       }
     } on Object catch (error) {
       if (mounted) showBToast(context, '刷新失败：$error', isError: true);
+    } finally {
+      if (mounted) setState(() => _refreshingIds.remove(id));
+    }
+  }
+
+  Future<void> _refreshTokenOne(Map<String, Object?> acc) async {
+    final id = '${acc['id'] ?? ''}';
+    if (_refreshingIds.contains(id)) return;
+    setState(() => _refreshingIds.add(id));
+    try {
+      final res = await widget.link.codebuddy({
+        'action': 'refreshToken',
+        'id': id,
+      });
+      if (!mounted) return;
+      if (res['state'] case final Map state) {
+        setState(() => _applyState(state.cast<String, Object?>()));
+      }
+      final refreshed = (res['refreshed'] as num?)?.toInt() ?? 0;
+      showBToast(
+        context,
+        refreshed > 0 ? 'Token 刷新成功' : '刷新失败（可能缺少 refresh_token 或已过期）',
+        isError: refreshed == 0,
+      );
+    } on Object catch (error) {
+      if (mounted) showBToast(context, '刷新 Token 失败：$error', isError: true);
     } finally {
       if (mounted) setState(() => _refreshingIds.remove(id));
     }
@@ -469,6 +534,7 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
                                 switching: _switchingId == acc['id'],
                                 onSwitch: () => _switchAccount(acc),
                                 onRefresh: () => _refreshOne(acc),
+                                onRefreshToken: () => _refreshTokenOne(acc),
                                 onCheckin: () => _checkinOne(acc),
                                 onEdit: () => _showEditAccountSheet(acc),
                                 onProxy: () => _showAccountProxySheet(acc),
@@ -616,43 +682,82 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
           Divider(height: 12, color: AppColors.partBorder),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  Icons.swap_horiz_rounded,
-                  size: 16,
-                  color: AppColors.textMuted,
+                Row(
+                  children: [
+                    Icon(
+                      Icons.swap_horiz_rounded,
+                      size: 16,
+                      color: AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '账号轮询策略',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            _rotationModeDescription,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: _rotationMode != 'off'
+                                  ? AppColors.added
+                                  : AppColors.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '额度用尽自动轮换',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: AppColors.textPrimary,
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final m in _rotationModes)
+                      GestureDetector(
+                        onTap: () => unawaited(_setRotationMode(m.id)),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _rotationMode == m.id
+                                ? AppColors.accent.withValues(alpha: 0.16)
+                                : AppColors.surfaceRaised,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: _rotationMode == m.id
+                                  ? AppColors.accent
+                                  : AppColors.partBorder,
+                            ),
+                          ),
+                          child: Text(
+                            m.label,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: _rotationMode == m.id
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: _rotationMode == m.id
+                                  ? AppColors.accent
+                                  : AppColors.textMuted,
+                            ),
+                          ),
                         ),
                       ),
-                      Text(
-                        _autoRotateOnQuotaExhausted
-                            ? '已开启 · 积分耗尽时自动切至可用账号'
-                            : '已关闭 · 需手动切换账号',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: _autoRotateOnQuotaExhausted
-                              ? AppColors.added
-                              : AppColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Switch.adaptive(
-                  value: _autoRotateOnQuotaExhausted,
-                  onChanged: (v) => unawaited(_setAutoRotate(v)),
+                  ],
                 ),
               ],
             ),
@@ -989,48 +1094,104 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
 
   void _showImportSheet() {
     final controller = TextEditingController();
+    var busy = false;
     unawaited(
       showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('导入 CodeBuddy JSON'),
-          content: TextField(
-            controller: controller,
-            maxLines: 6,
-            decoration: const InputDecoration(
-              hintText: '粘贴 workbuddy-switch 导出的 JSON 数组',
-              border: OutlineInputBorder(),
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Row(
+              children: [
+                const Expanded(child: Text('导入 CodeBuddy JSON')),
+                TextButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          try {
+                            final files = await FilePicker.pickFiles(
+                              type: FileType.custom,
+                              allowedExtensions: const ['json', 'txt'],
+                            );
+                            if (files.isEmpty) return;
+                            setDialogState(() => busy = true);
+                            var imported = 0;
+                            Map<String, Object?>? lastState;
+                            for (final f in files) {
+                              final text = utf8.decode(await f.readAsBytes());
+                              if (text.trim().isEmpty) continue;
+                              final res = await widget.link.codebuddy({
+                                'action': 'importJson',
+                                'json': text,
+                              });
+                              imported +=
+                                  (res['imported'] as num?)?.toInt() ?? 0;
+                              if (res['state'] case final Map state) {
+                                lastState = state.cast<String, Object?>();
+                              }
+                            }
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            if (!mounted) return;
+                            if (lastState != null) {
+                              setState(() => _applyState(lastState!));
+                            }
+                            showBToast(context, '导入完成：新增/更新 $imported 个');
+                          } on Object catch (error) {
+                            if (mounted) {
+                              showBToast(context, '导入失败：$error', isError: true);
+                            }
+                            setDialogState(() => busy = false);
+                          }
+                        },
+                  icon: const Icon(Icons.upload_file_rounded, size: 16),
+                  label: const Text('选文件'),
+                ),
+              ],
             ),
+            content: TextField(
+              controller: controller,
+              maxLines: 6,
+              decoration: const InputDecoration(
+                hintText: '选择本地 JSON 文件（支持多选）或粘贴 JSON 数组',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final text = controller.text.trim();
+                        Navigator.of(ctx).pop();
+                        if (text.isEmpty) return;
+                        try {
+                          final res = await widget.link.codebuddy({
+                            'action': 'importJson',
+                            'json': text,
+                          });
+                          if (!mounted) return;
+                          if (res['state'] case final Map state) {
+                            setState(
+                              () => _applyState(state.cast<String, Object?>()),
+                            );
+                          }
+                          showBToast(
+                            context,
+                            '导入完成：新增/更新 ${res['imported']} 个',
+                          );
+                        } on Object catch (error) {
+                          if (mounted) {
+                            showBToast(context, '导入失败：$error', isError: true);
+                          }
+                        }
+                      },
+                child: const Text('导入'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                final text = controller.text.trim();
-                Navigator.of(ctx).pop();
-                if (text.isEmpty) return;
-                try {
-                  final res = await widget.link.codebuddy({
-                    'action': 'importJson',
-                    'json': text,
-                  });
-                  if (!mounted) return;
-                  if (res['state'] case final Map state) {
-                    setState(() => _applyState(state.cast<String, Object?>()));
-                  }
-                  showBToast(context, '导入完成：新增/更新 ${res['imported']} 个');
-                } on Object catch (error) {
-                  if (mounted) {
-                    showBToast(context, '导入失败：$error', isError: true);
-                  }
-                }
-              },
-              child: const Text('导入'),
-            ),
-          ],
         ),
       ).whenComplete(controller.dispose),
     );
@@ -1244,6 +1405,7 @@ class _CodeBuddyAccountCard extends StatelessWidget {
     required this.switching,
     required this.onSwitch,
     required this.onRefresh,
+    required this.onRefreshToken,
     required this.onCheckin,
     required this.onEdit,
     required this.onProxy,
@@ -1258,6 +1420,7 @@ class _CodeBuddyAccountCard extends StatelessWidget {
   final bool switching;
   final VoidCallback onSwitch;
   final VoidCallback onRefresh;
+  final VoidCallback onRefreshToken;
   final VoidCallback onCheckin;
   final VoidCallback onEdit;
   final VoidCallback onProxy;
@@ -1652,6 +1815,16 @@ class _CodeBuddyAccountCard extends StatelessWidget {
                         color: AppColors.textMuted,
                       ),
                 onPressed: refreshing ? null : onRefresh,
+              ),
+              IconButton(
+                tooltip: '刷新 Token',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.key_rounded,
+                  size: 19,
+                  color: AppColors.textMuted,
+                ),
+                onPressed: refreshing ? null : onRefreshToken,
               ),
               IconButton(
                 tooltip: '编辑备注与标签',

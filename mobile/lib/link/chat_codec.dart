@@ -439,6 +439,7 @@ abstract final class ChatCodec {
             outputTokens: (usage['out'] as num?)?.toInt(),
             tokensPerSecond: (usage['speed'] as num?)?.toDouble(),
             costUsd: (usage['cost'] as num?)?.toDouble(),
+            credits: (usage['credits'] as num?)?.toDouble(),
           ),
           _ => null,
         },

@@ -36,29 +36,32 @@ String? findManagedCodeBuddyExecutable() {
 Future<Map<String, String>> codeBuddyProcessEnvironment({
   String? executable,
   Map<String, String>? base,
+  CodeBuddyAccount? account,
 }) async {
   final shellEnv = base ?? await ClaudeEnvironment.of();
   final store = CodeBuddyAccountsStore.instance;
+  var target = account ?? store.activeAccount;
   // Proactively refresh an expired (or about-to-expire) OAuth access token
   // before spawning `codebuddy --acp` so idle sessions don't fail with 401.
-  if (store.activeAccount case final active?
-      when active.expiresAt != null &&
-          (active.refreshToken?.isNotEmpty ?? false) &&
-          DateTime.now().millisecondsSinceEpoch >=
-              active.expiresAt! - 5 * 60 * 1000) {
+  if (target != null &&
+      target.expiresAt != null &&
+      (target.refreshToken?.isNotEmpty ?? false) &&
+      DateTime.now().millisecondsSinceEpoch >=
+          target.expiresAt! - 5 * 60 * 1000) {
     try {
       final refreshed = await refreshCodeBuddyToken(
-        active,
-        proxy: store.effectiveProxyFor(active),
+        target,
+        proxy: store.effectiveProxyFor(target),
       ).timeout(const Duration(seconds: 8));
-      if (refreshed != null && refreshed.accessToken != active.accessToken) {
+      if (refreshed != null && refreshed.accessToken != target.accessToken) {
         store.upsertAccount(refreshed);
+        target = refreshed;
       }
     } on Object {
       // Best-effort refresh; fall back to existing token if offline.
     }
   }
-  final accountEnv = store.envForActiveAccount();
+  final accountEnv = store.envForAccount(target);
   final merged = <String, String>{...shellEnv, ...accountEnv};
 
   final pathKey = Platform.isWindows

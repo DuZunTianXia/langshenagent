@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
 import '../../ide/ide_spinning.dart';
@@ -19,6 +21,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/editor_launcher.dart' show openExternal;
+import '../../workspace/window_controls.dart';
 import 'account_card_widgets.dart';
 import 'model_dialogs.dart';
 import 'settings_widgets.dart';
@@ -58,11 +61,16 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
   bool _checkingInAll = false;
   bool _probingModels = false;
   bool _installingCli = false;
+  double? _cliInstallProgress;
+  String _cliInstallStage = '';
+  String? _cliInstallDetail;
+  DateTime? _cliInstallStartedAt;
   bool _cliManaged = false;
   String? _cliVersion;
   String? _toastMessage;
   final Set<String> _selectedIds = {};
   final Set<String> _refreshingIds = {};
+  final Set<String> _refreshingTokenIds = {};
   final Set<String> _checkingInIds = {};
 
   ModelProvider? get _provider {
@@ -198,9 +206,25 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
 
   Future<void> _installCli() async {
     if (_installingCli) return;
-    setState(() => _installingCli = true);
+    final updating = _cliManaged;
+    setState(() {
+      _installingCli = true;
+      _cliInstallProgress = 0.02;
+      _cliInstallStage = updating ? '准备更新 CodeBuddy CLI…' : '准备下载 CodeBuddy CLI…';
+      _cliInstallDetail = null;
+      _cliInstallStartedAt = DateTime.now();
+    });
     try {
-      final res = await installCodeBuddyCli();
+      final res = await installCodeBuddyCli(
+        onProgress: (progress, stage, {detail}) {
+          if (!mounted) return;
+          setState(() {
+            _cliInstallProgress = progress;
+            _cliInstallStage = stage;
+            _cliInstallDetail = detail;
+          });
+        },
+      );
       if (!mounted) return;
       _toast(res.message);
       if (res.ok) {
@@ -208,7 +232,15 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
         await _probeModels();
       }
     } finally {
-      if (mounted) setState(() => _installingCli = false);
+      if (mounted) {
+        setState(() {
+          _installingCli = false;
+          _cliInstallProgress = null;
+          _cliInstallStage = '';
+          _cliInstallDetail = null;
+          _cliInstallStartedAt = null;
+        });
+      }
     }
   }
 
@@ -268,6 +300,59 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     } finally {
       if (mounted) setState(() => _refreshingAll = false);
     }
+  }
+
+  Future<bool> _refreshTokenOne(
+    CodeBuddyAccount account, {
+    bool silent = false,
+  }) async {
+    if (_refreshingTokenIds.contains(account.id)) return false;
+    if (account.refreshToken?.isEmpty ?? true) {
+      if (!silent) {
+        _toast('「${account.displayName}」缺少 refresh_token，无法刷新 Token');
+      }
+      return false;
+    }
+    setState(() => _refreshingTokenIds.add(account.id));
+    try {
+      final refreshed = await refreshCodeBuddyToken(
+        account,
+        proxy: _store.effectiveProxyFor(account),
+      );
+      if (refreshed != null) {
+        _store.upsertAccount(refreshed);
+        _store.clearCooldown(account.id);
+        if (!silent) _toast('已刷新「${account.displayName}」的 Token');
+        return true;
+      }
+      if (!silent) {
+        _toast('「${account.displayName}」刷新 Token 失败，可能需要重新登录');
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _refreshingTokenIds.remove(account.id));
+    }
+  }
+
+  Future<void> _refreshTokenSelected() async {
+    final targets = [
+      for (final acc in _store.accounts)
+        if (_selectedIds.contains(acc.id)) acc,
+    ];
+    if (targets.isEmpty) return;
+    var ok = 0;
+    var fail = 0;
+    for (final acc in targets) {
+      if (await _refreshTokenOne(acc, silent: true)) {
+        ok++;
+      } else {
+        fail++;
+      }
+    }
+    if (!mounted) return;
+    _toast(
+      'Token 刷新完成：成功 $ok 个${fail > 0 ? '，失败/无 refresh_token $fail 个' : ''}',
+    );
   }
 
   Future<void> _checkinOne(CodeBuddyAccount account) async {
@@ -731,16 +816,20 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
             onPressed: () => unawaited(_openAutoCheckinDialog()),
           ),
           IdeButton(
-            label: _store.autoRotateOnQuotaExhausted ? '自动轮换 已开' : '自动轮换',
+            label: _store.rotationMode == CodeBuddyRotationMode.off
+                ? '随机轮询'
+                : _store.rotationMode.label,
             icon: Codicons.arrowSwap,
-            secondary: !_store.autoRotateOnQuotaExhausted,
+            secondary: _store.rotationMode == CodeBuddyRotationMode.off,
             onPressed: () {
-              final next = !_store.autoRotateOnQuotaExhausted;
-              _store.setAutoRotateOnQuotaExhausted(next);
+              final next = _store.rotationMode == CodeBuddyRotationMode.off
+                  ? CodeBuddyRotationMode.random
+                  : CodeBuddyRotationMode.off;
+              _store.setRotationMode(next);
               _toast(
-                next
-                    ? '已开启额度用尽自动轮换账号'
-                    : '已关闭额度用尽自动轮换账号',
+                next == CodeBuddyRotationMode.random
+                    ? '已开启每次请求随机轮询账号'
+                    : '已切回固定账号模式',
               );
             },
           ),
@@ -849,7 +938,7 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
               ),
               IdeButton(
                 label: _installingCli
-                    ? '安装中…'
+                    ? '${_cliManaged ? '更新中' : '安装中'} ${((_cliInstallProgress ?? 0) * 100).round()}%'
                     : _cliManaged
                     ? '更新 CLI'
                     : '安装 CLI',
@@ -901,6 +990,17 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
               ),
             ],
           ),
+          if (_installingCli)
+            CliInstallProgressBanner(
+              stage: _cliInstallStage.isEmpty
+                  ? (_cliManaged ? '正在更新 CodeBuddy CLI…' : '正在安装 CodeBuddy CLI…')
+                  : _cliInstallStage,
+              progress: _cliInstallProgress,
+              detail: _cliInstallDetail,
+              elapsed: _cliInstallStartedAt == null
+                  ? null
+                  : DateTime.now().difference(_cliInstallStartedAt!),
+            ),
           if (provider != null && models.isNotEmpty) ...[
             const SizedBox(height: 10),
             Wrap(
@@ -994,15 +1094,23 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
         ),
         Divider(height: 1, color: SettingsColors.divider),
         SettingsRow(
-          label: '额度用尽自动轮换账号',
-          description: '当前账号积分耗尽或触发限额报错时，自动切换到剩余额度最多的同档位账号',
-          trailing: IdeSwitch(
-            value: _store.autoRotateOnQuotaExhausted,
-            semanticLabel: '额度用尽自动轮换账号',
-            onChanged: (v) {
-              _store.setAutoRotateOnQuotaExhausted(v);
-              _toast(v ? '已开启额度用尽自动轮换账号' : '已关闭额度用尽自动轮换账号');
-            },
+          label: '账号轮询策略',
+          description: _store.rotationMode.description,
+          trailing: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final mode in CodeBuddyRotationMode.values)
+                _filterPill(
+                  mode.label,
+                  _store.rotationMode == mode,
+                  AppColors.accent,
+                  () {
+                    _store.setRotationMode(mode);
+                    _toast('已切换账号策略：${mode.label}');
+                  },
+                ),
+            ],
           ),
         ),
       ],
@@ -1063,6 +1171,12 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                 ];
                 unawaited(_refreshMany(targets));
               },
+            ),
+            IdeButton(
+              label: '刷新 Token',
+              icon: Codicons.key,
+              secondary: true,
+              onPressed: () => unawaited(_refreshTokenSelected()),
             ),
             IdeButton(
               label: '导出所选 (${_selectedIds.length})',
@@ -1261,6 +1375,16 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
           tooltip: isActive ? '当前已激活' : '切换到此账号',
           color: isActive ? AppColors.added : accent,
           onTap: isActive ? null : () => _store.setActive(account.id),
+        ),
+        AccountCardActionIcon(
+          icon: Codicons.key,
+          tooltip: (account.refreshToken?.isNotEmpty ?? false)
+              ? '刷新 Token'
+              : '缺少 refresh_token（无法刷新）',
+          spinning: _refreshingTokenIds.contains(account.id),
+          onTap: _refreshingTokenIds.contains(account.id)
+              ? null
+              : () => unawaited(_refreshTokenOne(account)),
         ),
         AccountCardActionIcon(
           icon: Codicons.refresh,
@@ -1726,6 +1850,8 @@ class _CodeBuddyJsonImportDialog extends StatefulWidget {
 class _CodeBuddyJsonImportDialogState
     extends State<_CodeBuddyJsonImportDialog> {
   final _controller = TextEditingController();
+  final List<String> _filePaths = [];
+  bool _importing = false;
   String? _error;
 
   @override
@@ -1734,32 +1860,167 @@ class _CodeBuddyJsonImportDialogState
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _pickFiles() async {
     try {
-      final result = widget.store.importJson(_controller.text);
-      Navigator.of(context).pop(result);
-    } on FormatException catch (error) {
-      setState(() => _error = error.message);
+      final picked = await WindowControls.pickOpenFiles(multiple: true);
+      if (picked.isEmpty || !mounted) return;
+      setState(() {
+        _error = null;
+        for (final path in picked) {
+          if (!_filePaths.contains(path)) _filePaths.add(path);
+        }
+      });
     } on Object catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = '选择文件失败：$error');
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_importing) return;
+    if (_filePaths.isEmpty && _controller.text.trim().isEmpty) {
+      setState(() => _error = '请先选择 JSON 文件或粘贴 JSON 内容');
+      return;
+    }
+    setState(() {
+      _importing = true;
+      _error = null;
+    });
+    try {
+      var imported = 0;
+      var skipped = 0;
+      var overwritten = 0;
+      if (_filePaths.isNotEmpty) {
+        final failures = <String>[];
+        for (final path in _filePaths) {
+          try {
+            final text = await File(path).readAsString();
+            final res = widget.store.importJson(text);
+            imported += res.imported;
+            skipped += res.skipped;
+            overwritten += res.overwritten;
+          } on Object catch (error) {
+            failures.add('${p.basename(path)}: $error');
+          }
+        }
+        if (imported == 0 && failures.isNotEmpty) {
+          if (mounted) {
+            setState(() {
+              _importing = false;
+              _error = failures.join('\n');
+            });
+          }
+          return;
+        }
+      }
+      if (_controller.text.trim().isNotEmpty) {
+        final res = widget.store.importJson(_controller.text);
+        imported += res.imported;
+        skipped += res.skipped;
+        overwritten += res.overwritten;
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop(
+        CodeBuddyImportResult(
+          imported: imported,
+          skipped: skipped,
+          overwritten: overwritten,
+        ),
+      );
+    } on FormatException catch (error) {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _error = error.message;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _importing = false;
+          _error = error.toString();
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) => _CodeBuddyModalDialog(
     title: '导入 CodeBuddy 账号 JSON',
-    width: 480,
+    width: 520,
     body: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '粘贴从 workbuddy-switch 导出的 JSON 数组（或包含 access_token 的单个账号对象）：',
-          style: SettingsText.description,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '支持选择本地 JSON 文件（可多选批量导入），或直接粘贴 JSON 内容：',
+                style: SettingsText.description,
+              ),
+            ),
+            const SizedBox(width: 8),
+            IdeButton(
+              label: '选择文件',
+              icon: Codicons.folderOpened,
+              secondary: true,
+              onPressed: _importing ? null : () => unawaited(_pickFiles()),
+            ),
+          ],
         ),
+        if (_filePaths.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final path in _filePaths)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: AppColors.accent.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Codicons.json, size: 12, color: AppColors.accent),
+                      const SizedBox(width: 5),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          p.basename(path),
+                          style: SettingsText.description.copyWith(
+                            color: SettingsColors.textPrimary,
+                            fontSize: 11.5,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: () => setState(() => _filePaths.remove(path)),
+                        child: Icon(
+                          Codicons.close,
+                          size: 11,
+                          color: SettingsColors.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 10),
         Container(
-          height: 180,
+          height: 168,
           decoration: BoxDecoration(
             color: SettingsColors.card,
             borderRadius: BorderRadius.circular(6),
@@ -1792,9 +2053,15 @@ class _CodeBuddyJsonImportDialogState
       IdeButton(
         label: '取消',
         secondary: true,
-        onPressed: () => Navigator.of(context).pop(),
+        onPressed: _importing ? null : () => Navigator.of(context).pop(),
       ),
-      IdeButton(label: '导入', onPressed: _submit),
+      IdeButton(
+        label: _filePaths.isNotEmpty
+            ? '导入（${_filePaths.length} 个文件）'
+            : '导入',
+        spinning: _importing,
+        onPressed: _importing ? null : () => unawaited(_submit()),
+      ),
     ],
   );
 }

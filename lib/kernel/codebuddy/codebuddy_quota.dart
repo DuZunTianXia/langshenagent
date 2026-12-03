@@ -8,3 +8,11 @@ import 'codebuddy_quota_stub.dart'
 Future<({CodeBuddyAccount account, CodeBuddyQuotaSnapshot quota})>
 fetchCodeBuddyQuota(CodeBuddyAccount account, {String? proxy}) =>
     platform.fetchCodeBuddyQuota(account, proxy: proxy);
+
+/// Refreshes [account]'s OAuth access token using its `refreshToken`.
+/// Returns an updated [CodeBuddyAccount] on success, or `null` if unavailable
+/// or rejected by the server.
+Future<CodeBuddyAccount?> refreshCodeBuddyToken(
+  CodeBuddyAccount account, {
+  String? proxy,
+}) => platform.refreshCodeBuddyToken(account, proxy: proxy);

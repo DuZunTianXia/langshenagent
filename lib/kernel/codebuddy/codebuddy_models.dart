@@ -12,7 +12,11 @@ probeCodeBuddyCli() => platform.probeCodeBuddyCli();
 Future<({bool managed, String? path, String? version})> codeBuddyCliStatus() =>
     platform.codeBuddyCliStatus();
 
+typedef CodeBuddyCliProgressCallback =
+    void Function(double progress, String stage, {String? detail});
+
 /// Installs or updates `@tencent-ai/codebuddy-code` into the app-managed
 /// isolated directory (`<dataDir>/codebuddy/cli`).
-Future<({bool ok, String message})> installCodeBuddyCli() =>
-    platform.installCodeBuddyCli();
+Future<({bool ok, String message})> installCodeBuddyCli({
+  CodeBuddyCliProgressCallback? onProgress,
+}) => platform.installCodeBuddyCli(onProgress: onProgress);

@@ -788,3 +788,109 @@ class AccountModelChip extends StatelessWidget {
     );
   }
 }
+
+/// Live progress banner shown while installing or updating a managed CLI
+/// (Antigravity / CodeBuddy). Displays stage text, percentage, elapsed time,
+/// a determinate/indeterminate progress bar, and an optional live log line.
+class CliInstallProgressBanner extends StatelessWidget {
+  const CliInstallProgressBanner({
+    super.key,
+    required this.stage,
+    this.progress,
+    this.detail,
+    this.elapsed,
+  });
+
+  final String stage;
+  final double? progress;
+  final String? detail;
+  final Duration? elapsed;
+
+  @override
+  Widget build(BuildContext context) {
+    final pct = progress == null
+        ? null
+        : (progress!.clamp(0.0, 1.0) * 100).round();
+    final elapsedText = elapsed == null ? null : '${elapsed!.inSeconds}s';
+    final accent = AppColors.accent;
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  stage,
+                  style: SettingsText.label.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (pct != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '$pct%',
+                  style: SettingsText.label.copyWith(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ],
+              if (elapsedText != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  elapsedText,
+                  style: SettingsText.description.copyWith(fontSize: 11),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: progress?.clamp(0.0, 1.0),
+              minHeight: 5,
+              backgroundColor: SettingsColors.stroke.withValues(alpha: 0.5),
+              valueColor: AlwaysStoppedAnimation<Color>(accent),
+            ),
+          ),
+          if (detail != null && detail!.trim().isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              detail!.trim(),
+              style: SettingsText.description.copyWith(
+                fontFamily: 'monospace',
+                fontSize: 10.5,
+                color: SettingsColors.textTertiary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langshenagent/kernel/codebuddy/codebuddy_accounts.dart';
@@ -456,4 +458,101 @@ void main() {
     );
     expect(store.activeId, 'ai-1');
   });
+
+  test(
+    'CodeBuddyAccountsStore supports random and roundRobin per-request rotation with cooldowns',
+    () {
+      final store = CodeBuddyAccountsStore(persist: false);
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cn-1',
+          accessToken: 'tok-1',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 100, remaining: 50, used: 50),
+        ),
+        activate: true,
+      );
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cn-2',
+          accessToken: 'tok-2',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 100, remaining: 80, used: 20),
+        ),
+      );
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cn-3',
+          accessToken: 'tok-3',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 100, remaining: 0, used: 100),
+        ),
+      );
+      store.upsertAccount(
+        const CodeBuddyAccount(
+          id: 'cn-4',
+          accessToken: 'tok-4',
+          variant: CodeBuddyVariant.cn,
+          quota: CodeBuddyQuotaSnapshot(total: 100, remaining: 60, used: 40),
+        ),
+      );
+
+      // Random mode skips exhausted cn-3 and avoids repeating current account.
+      store.setRotationMode(CodeBuddyRotationMode.random);
+      final rng = math.Random(42);
+      var prev = store.activeId;
+      final seen = <String>{};
+      for (var i = 0; i < 8; i++) {
+        final picked = store.pickAccountForRequest(
+          currentAccountId: prev,
+          random: rng,
+        );
+        expect(picked, isNotNull);
+        expect(picked!.id, isNot('cn-3'));
+        expect(picked.id, isNot(prev));
+        seen.add(picked.id);
+        prev = picked.id;
+      }
+      expect(seen, containsAll(['cn-1', 'cn-2', 'cn-4']));
+
+      // Cooldown temporarily excludes cn-2 without zeroing its cached credits.
+      final t0 = DateTime(2026, 12, 4, 1, 0, 0);
+      store.markRateLimited('cn-2', duration: const Duration(minutes: 2), now: t0);
+      expect(store.isCoolingDown('cn-2', now: t0), isTrue);
+      expect(
+        store.accounts.firstWhere((a) => a.id == 'cn-2').quota!.remaining,
+        80,
+      );
+      for (var i = 0; i < 5; i++) {
+        final picked = store.pickAccountForRequest(
+          currentAccountId: prev,
+          random: rng,
+          now: t0.add(const Duration(seconds: 30)),
+        );
+        expect(picked!.id, isNot('cn-2'));
+        expect(picked.id, isNot('cn-3'));
+        prev = picked.id;
+      }
+      // After cooldown expires, cn-2 is eligible again.
+      expect(
+        store.isCoolingDown('cn-2', now: t0.add(const Duration(minutes: 3))),
+        isFalse,
+      );
+
+      // Round-robin advances in list order (cn-1 -> cn-2 -> cn-4 -> cn-1), skipping cn-3.
+      store.setRotationMode(CodeBuddyRotationMode.roundRobin);
+      store.setActive('cn-1');
+      final rr = <String>[];
+      var cur = 'cn-1';
+      for (var i = 0; i < 4; i++) {
+        final next = store.pickAccountForRequest(
+          currentAccountId: cur,
+          now: t0.add(const Duration(minutes: 3)),
+        );
+        rr.add(next!.id);
+        cur = next.id;
+      }
+      expect(rr, ['cn-2', 'cn-4', 'cn-1', 'cn-2']);
+    },
+  );
 }

@@ -4921,6 +4921,14 @@ class _TurnStats extends StatelessWidget {
     return '\$${usd.toStringAsFixed(digits)}';
   }
 
+  static String _credits(double credits) {
+    final rounded = (credits * 100).round() / 100.0;
+    if (rounded == rounded.roundToDouble()) return '${rounded.round()} 积分';
+    var text = rounded.toStringAsFixed(2);
+    if (text.endsWith('0')) text = text.substring(0, text.length - 1);
+    return '$text 积分';
+  }
+
   /// `8.69M`, `222.03k`: the official's two-decimal thousands/millions.
   static String _human(int tokens) {
     if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(2)}M';
@@ -4944,6 +4952,8 @@ class _TurnStats extends StatelessWidget {
               Icons.bolt_rounded,
               '${speed.toStringAsFixed(2)} tok/s',
             ),
+          if (usage?.credits case final credits?)
+            _stat(Icons.toll_rounded, '消耗 ${_credits(credits)}'),
           if (usage?.costUsd case final cost?)
             _stat(Icons.attach_money_rounded, _cost(cost)),
           if (usage?.totalTokens case final tokens?)

@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
 import '../../ide/ide_switch.dart';
@@ -13,6 +15,7 @@ import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
+import '../../workspace/window_controls.dart';
 import 'account_card_widgets.dart';
 import 'model_dialogs.dart';
 import 'settings_widgets.dart';
@@ -45,6 +48,9 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   String? _latest;
   bool _read = false;
   double? _installing;
+  bool _installUpdating = false;
+  DateTime? _installStartedAt;
+  Timer? _installElapsedTimer;
   bool? _signedIn;
   bool _busy = false;
   String? _error;
@@ -103,6 +109,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
 
   @override
   void dispose() {
+    _installElapsedTimer?.cancel();
     widget.providers.removeListener(_onProvidersChanged);
     unawaited(_accountsChangedSub?.cancel());
     if (_cancelSignIn case final cancel? when !cancel.isCompleted) {
@@ -266,9 +273,17 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   }
 
   Future<void> _install() async {
+    if (_installing != null) return;
+    final updating = _version != null;
+    _installElapsedTimer?.cancel();
     setState(() {
       _installing = 0;
+      _installUpdating = updating;
+      _installStartedAt = DateTime.now();
       _error = null;
+    });
+    _installElapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _installing != null) setState(() {});
     });
     try {
       await _runtime.install(
@@ -278,13 +293,30 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
       );
       final version = await _runtime.version();
       if (!mounted) return;
-      setState(() => _version = version);
+      setState(() {
+        _version = version;
+        if (version != null) _latest = version;
+      });
       await _list();
-      _notify('Antigravity CLI 安装完成');
+      _notify(
+        updating
+            ? 'Antigravity CLI 已更新至${version != null ? ' v$version' : '最新版本'}'
+            : 'Antigravity CLI 安装完成${version != null ? '（v$version）' : ''}',
+      );
     } on Object catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) {
+        setState(() => _error = '$error');
+        _notify('${updating ? '更新' : '安装'}失败：$error', isError: true);
+      }
     } finally {
-      if (mounted) setState(() => _installing = null);
+      _installElapsedTimer?.cancel();
+      _installElapsedTimer = null;
+      if (mounted) {
+        setState(() {
+          _installing = null;
+          _installStartedAt = null;
+        });
+      }
     }
   }
 
@@ -588,64 +620,208 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
 
   Future<void> _importAccountsDialog() async {
     final controller = TextEditingController();
-    final raw = await showDialog<String>(
+    final filePaths = <String>[];
+    String? dialogError;
+    final payloads = await showDialog<List<({String? name, String text})>>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('导入账号（兼容 Cockpit Tools JSON）'),
-        content: SizedBox(
-          width: 520,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                '支持粘贴 Cockpit Tools 导出的 JSON 数组/对象、扩展凭据文件，或含 email / refresh_token 的 JSON：',
-                style: SettingsText.description,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          Future<void> pickFiles() async {
+            try {
+              final picked = await WindowControls.pickOpenFiles(multiple: true);
+              if (picked.isEmpty) return;
+              setDialogState(() {
+                dialogError = null;
+                for (final path in picked) {
+                  if (!filePaths.contains(path)) filePaths.add(path);
+                }
+              });
+            } on Object catch (error) {
+              setDialogState(() => dialogError = '选择文件失败：$error');
+            }
+          }
+
+          Future<void> submit() async {
+            final results = <({String? name, String text})>[];
+            for (final path in filePaths) {
+              try {
+                final text = await File(path).readAsString();
+                if (text.trim().isNotEmpty) {
+                  results.add((name: p.basename(path), text: text));
+                }
+              } on Object catch (error) {
+                setDialogState(
+                  () => dialogError = '读取 ${p.basename(path)} 失败：$error',
+                );
+                return;
+              }
+            }
+            if (controller.text.trim().isNotEmpty) {
+              results.add((name: null, text: controller.text));
+            }
+            if (results.isEmpty) {
+              setDialogState(() => dialogError = '请先选择 JSON 文件或粘贴 JSON 内容');
+              return;
+            }
+            if (dialogContext.mounted) {
+              Navigator.of(dialogContext).pop(results);
+            }
+          }
+
+          return AlertDialog(
+            title: const Text('导入账号（兼容 Cockpit Tools JSON）'),
+            content: SizedBox(
+              width: 540,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '支持选择本地 JSON 文件（可多选批量导入），或直接粘贴 JSON 内容：',
+                          style: SettingsText.description,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IdeButton(
+                        label: '选择文件',
+                        icon: Codicons.folderOpened,
+                        secondary: true,
+                        onPressed: () => unawaited(pickFiles()),
+                      ),
+                    ],
+                  ),
+                  if (filePaths.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final path in filePaths)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: AppColors.accent.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Codicons.json,
+                                  size: 12,
+                                  color: AppColors.accent,
+                                ),
+                                const SizedBox(width: 5),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 180,
+                                  ),
+                                  child: Text(
+                                    p.basename(path),
+                                    style: SettingsText.description.copyWith(
+                                      color: SettingsColors.textPrimary,
+                                      fontSize: 11.5,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  onTap: () => setDialogState(
+                                    () => filePaths.remove(path),
+                                  ),
+                                  child: Icon(
+                                    Codicons.close,
+                                    size: 11,
+                                    color: SettingsColors.textTertiary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: controller,
+                    maxLines: 8,
+                    style: SettingsText.path,
+                    decoration: InputDecoration(
+                      hintText:
+                          '[{"email":"user@gmail.com","note":"主力账号","token":{"refresh_token":"1//..."}}]',
+                      hintStyle: SettingsText.description.copyWith(
+                        color: SettingsColors.textQuaternary,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide(color: SettingsColors.stroke),
+                      ),
+                    ),
+                  ),
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      dialogError!,
+                      style: SettingsText.description.copyWith(
+                        color: AppColors.removed,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: controller,
-                maxLines: 9,
-                autofocus: true,
-                style: SettingsText.path,
-                decoration: InputDecoration(
-                  hintText:
-                      '[{"email":"user@gmail.com","note":"主力账号","token":{"refresh_token":"1//..."}}]',
-                  hintStyle: SettingsText.description.copyWith(
-                    color: SettingsColors.textQuaternary,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(color: SettingsColors.stroke),
-                  ),
-                ),
+            ),
+            actions: [
+              IdeButton(
+                label: context.l10n.commonCancel,
+                secondary: true,
+                onPressed: () => Navigator.of(dialogContext).pop(),
+              ),
+              IdeButton(
+                label: filePaths.isNotEmpty
+                    ? '开始导入（${filePaths.length} 个文件）'
+                    : '开始导入',
+                onPressed: () => unawaited(submit()),
               ),
             ],
-          ),
-        ),
-        actions: [
-          IdeButton(
-            label: context.l10n.commonCancel,
-            secondary: true,
-            onPressed: () => Navigator.of(dialogContext).pop(),
-          ),
-          IdeButton(
-            label: '开始导入',
-            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-          ),
-        ],
+          );
+        },
       ),
     );
     controller.dispose();
-    if (raw == null || raw.trim().isEmpty || !mounted) return;
-    try {
-      final count = _runtime.importAccountsJson(raw);
+    if (payloads == null || payloads.isEmpty || !mounted) return;
+    var totalCount = 0;
+    final failures = <String>[];
+    for (final item in payloads) {
+      try {
+        totalCount += _runtime.importAccountsJson(item.text);
+      } on Object catch (error) {
+        failures.add(
+          item.name == null ? '$error' : '${item.name}: $error',
+        );
+      }
+    }
+    if (!mounted) return;
+    if (totalCount > 0) {
       setState(() {});
-      _notify('成功导入 $count 个账号，正在刷新配额…');
+      _notify(
+        failures.isEmpty
+            ? '成功导入 $totalCount 个账号，正在刷新配额…'
+            : '成功导入 $totalCount 个账号（部分文件失败：${failures.first}）',
+      );
       unawaited(_refreshAllQuotas());
       if (_version != null) unawaited(_list());
-    } on Object catch (error) {
-      _notify('导入失败：$error', isError: true);
+    } else if (failures.isNotEmpty) {
+      _notify('导入失败：${failures.first}', isError: true);
     }
   }
 
@@ -2120,16 +2296,21 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                     style: SettingsText.description,
                   ),
                   const SizedBox(width: 8),
-                  if (version == null || outdated)
-                    IdeButton(
-                      label: version == null ? l10n.agyInstall : l10n.agyUpdate,
-                      icon: Codicons.cloudDownload,
-                      secondary: version != null,
-                      spinning: installing != null,
-                      onPressed: installing != null || !_read
-                          ? null
-                          : () => unawaited(_install()),
-                    ),
+                  IdeButton(
+                    label: installing != null
+                        ? '${_installUpdating ? '更新中' : '安装中'} ${(installing * 100).round()}%'
+                        : version == null
+                        ? l10n.agyInstall
+                        : outdated
+                        ? '更新 CLI ($latest)'
+                        : '更新 CLI',
+                    icon: Codicons.cloudDownload,
+                    secondary: version != null && !outdated,
+                    spinning: installing != null,
+                    onPressed: installing != null || !_read
+                        ? null
+                        : () => unawaited(_install()),
+                  ),
                 ],
               ),
               if (version != null) ...[
@@ -2285,6 +2466,9 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
     final models = provider?.sortedModels ?? const <ProviderModel>[];
     final enabledCount = provider?.enabledModels.length ?? 0;
     final version = _version;
+    final latest = _latest;
+    final installing = _installing;
+    final outdated = version != null && latest != null && latest != version;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
@@ -2322,11 +2506,19 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                 ],
               ),
               Text(
-                enabled
-                    ? '已启用 · 模型 $enabledCount/${models.length}'
-                    : '已停用',
+                [
+                  enabled
+                      ? '已启用 · 模型 $enabledCount/${models.length}'
+                      : '已停用',
+                  if (version != null) 'CLI v$version',
+                  if (outdated) '可更新至 v$latest',
+                ].join(' · '),
                 style: SettingsText.description.copyWith(
-                  color: enabled ? AppColors.added : SettingsColors.textTertiary,
+                  color: outdated
+                      ? AppColors.accent
+                      : enabled
+                      ? AppColors.added
+                      : SettingsColors.textTertiary,
                 ),
               ),
               if (version != null)
@@ -2335,8 +2527,25 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                   icon: Codicons.refresh,
                   secondary: true,
                   spinning: _busy,
-                  onPressed: _busy ? null : () => unawaited(_list()),
+                  onPressed: _busy || installing != null
+                      ? null
+                      : () => unawaited(_list()),
                 ),
+              IdeButton(
+                label: installing != null
+                    ? '${_installUpdating ? '更新中' : '安装中'} ${(installing * 100).round()}%'
+                    : version == null
+                    ? '安装 CLI'
+                    : outdated
+                    ? '更新 CLI ($latest)'
+                    : '更新 CLI',
+                icon: Codicons.cloudDownload,
+                secondary: version != null && !outdated,
+                spinning: installing != null,
+                onPressed: installing != null || !_read
+                    ? null
+                    : () => unawaited(_install()),
+              ),
               if (provider != null && models.isNotEmpty) ...[
                 IdeButton(
                   label: '全选',
@@ -2378,6 +2587,18 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
               ),
             ],
           ),
+          if (installing != null)
+            CliInstallProgressBanner(
+              stage: installing >= 0.95
+                  ? '正在解压并校验 Antigravity CLI…'
+                  : (_installUpdating
+                        ? '正在下载并更新 Antigravity CLI…'
+                        : '正在下载并安装 Antigravity CLI…'),
+              progress: installing > 0 ? installing : null,
+              elapsed: _installStartedAt == null
+                  ? null
+                  : DateTime.now().difference(_installStartedAt!),
+            ),
           if (provider != null && models.isNotEmpty) ...[
             const SizedBox(height: 10),
             Wrap(

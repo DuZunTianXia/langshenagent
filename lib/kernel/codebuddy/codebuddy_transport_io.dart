@@ -41,10 +41,18 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
 
   final workingDirectory =
       Directory(launch.cwd).existsSync() ? launch.cwd : null;
-  Future<AcpTransport> spawn() async {
+  final accountsStore = CodeBuddyAccountsStore.instance;
+  final pickedInitial =
+      accountsStore.rotationMode != CodeBuddyRotationMode.off &&
+          accountsStore.accounts.length >= 2
+      ? accountsStore.pickAccountForRequest()
+      : accountsStore.activeAccount;
+  Future<AcpTransport> spawn([CodeBuddyAccount? account]) async {
+    final target = account ?? accountsStore.activeAccount;
     final processEnv = await codeBuddyProcessEnvironment(
       executable: executable,
       base: base,
+      account: target,
     );
     final cmd = resolveCodeBuddyCommand(executable, processEnv);
     final cliArgs = buildCodeBuddyCliArgs(launch, isWindows: cmd.runInShell);
@@ -57,11 +65,16 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
     );
     return AcpProcessTransport(process);
   }
-  final initial = await spawn();
+  final initial = await spawn(pickedInitial);
   return CodeBuddyTransport._(
     launch,
     initial,
     store,
+    accountsStore: accountsStore,
+    initialAccountId: pickedInitial?.id,
+    freshlyPickedAtStartup:
+        accountsStore.rotationMode == CodeBuddyRotationMode.random ||
+        accountsStore.rotationMode == CodeBuddyRotationMode.roundRobin,
     spawnTransport: spawn,
     inlineSystemPromptInCli: !resolveCodeBuddyCommand(
       executable,
@@ -69,6 +82,16 @@ Future<ClaudeCodeTransport> startCodeBuddyTransport(ClaudeLaunch launch) async {
     ).runInShell,
   );
 }
+
+typedef CodeBuddyQuotaFetcher =
+    Future<({CodeBuddyAccount account, CodeBuddyQuotaSnapshot quota})>
+    Function(CodeBuddyAccount account, {String? proxy});
+
+typedef CodeBuddyTokenRefresher =
+    Future<CodeBuddyAccount?> Function(
+      CodeBuddyAccount account, {
+      String? proxy,
+    });
 
 class CodeBuddyTransport implements ClaudeCodeTransport {
   /// CodeBuddy CLI's `AcpView.executePrompt` enforces a 500ms cancel barrier
@@ -96,6 +119,12 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     ClaudeLaunch launch,
     AcpTransport rawTransport, {
     SessionStore? sessionStore,
+    CodeBuddyAccountsStore? accountsStore,
+    String? initialAccountId,
+    bool freshlyPickedAtStartup = false,
+    math.Random? random,
+    CodeBuddyQuotaFetcher? quotaFetcher,
+    CodeBuddyTokenRefresher? tokenRefresher,
     Duration cancelBarrier = Duration.zero,
     Duration cancelGrace = defaultCancelGrace,
     Duration trailingDrain = Duration.zero,
@@ -109,24 +138,46 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           sessionId: launch.resume ?? newUuid(),
           cwd: launch.cwd,
         ),
+    accountsStore: accountsStore,
+    initialAccountId: initialAccountId,
+    freshlyPickedAtStartup: freshlyPickedAtStartup,
+    random: random,
+    quotaFetcher: quotaFetcher,
+    tokenRefresher: tokenRefresher,
     cancelBarrier: cancelBarrier,
     cancelGrace: cancelGrace,
     trailingDrain: trailingDrain,
     trailingDrainMax: trailingDrainMax,
-    spawnTransport: spawnTransport,
+    spawnTransport: spawnTransport == null ? null : ([_]) => spawnTransport(),
   );
 
   CodeBuddyTransport._(
     this.launch,
     AcpTransport rawTransport,
     this._store, {
+    CodeBuddyAccountsStore? accountsStore,
+    String? initialAccountId,
+    this._freshlyPickedAtStartup = false,
+    this._random,
+    CodeBuddyQuotaFetcher? quotaFetcher,
+    CodeBuddyTokenRefresher? tokenRefresher,
     this._cancelBarrier = defaultCancelBarrier,
     this._cancelGrace = defaultCancelGrace,
     this._trailingDrain = defaultTrailingDrain,
     this._trailingDrainMax = defaultTrailingDrainMax,
     this._spawnTransport,
     this._inlineSystemPromptInCli = true,
-  }) : _currentModel = launch.model,
+  }) : _accountsStore = accountsStore ?? CodeBuddyAccountsStore.instance,
+       _spawnedAccountId =
+           initialAccountId ??
+           (accountsStore ?? CodeBuddyAccountsStore.instance).activeAccount?.id,
+       _spawnedProxy = (accountsStore ?? CodeBuddyAccountsStore.instance)
+           .effectiveProxyFor(
+             (accountsStore ?? CodeBuddyAccountsStore.instance).activeAccount,
+           ),
+       _quotaFetcher = quotaFetcher ?? fetchCodeBuddyQuota,
+       _tokenRefresher = tokenRefresher ?? refreshCodeBuddyToken,
+       _currentModel = launch.model,
        _mode = launch.permissionMode,
        _effort = launch.settings['effortLevel'] as String?,
        _contextSize = (launch.autocompact != null && launch.autocompact! > 0)
@@ -140,12 +191,21 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
 
   final ClaudeLaunch launch;
   final SessionStore _store;
+  final CodeBuddyAccountsStore _accountsStore;
+  final bool _freshlyPickedAtStartup;
+  final math.Random? _random;
+  final CodeBuddyQuotaFetcher _quotaFetcher;
+  final CodeBuddyTokenRefresher _tokenRefresher;
   final Duration _cancelBarrier;
   final Duration _cancelGrace;
   final Duration _trailingDrain;
   final Duration _trailingDrainMax;
-  final Future<AcpTransport> Function()? _spawnTransport;
+  final Future<AcpTransport> Function([CodeBuddyAccount? account])?
+      _spawnTransport;
   final bool _inlineSystemPromptInCli;
+  String? _spawnedAccountId;
+  String? _spawnedProxy;
+  bool _usedInitialPick = false;
   late AcpConnection _conn;
   int _connGen = 0;
   int _turnSeq = 0;
@@ -210,6 +270,11 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   final StringBuffer _openBlockText = StringBuffer();
   int? _usedTokens;
   int? _contextSize;
+  double? _turnCredits;
+  int? _turnBillingInput;
+  int? _turnBillingOutput;
+  int? _turnBillingCacheRead;
+  int? _turnBillingCacheWrite;
   Map<String, Object?> _usageByCategory = const {};
   final Map<
     String,
@@ -272,16 +337,19 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<String> _ensureAcpSession() async {
+  Future<String> _ensureAcpSession({CodeBuddyAccount? account}) async {
     if (_acpSessionId case final existing? when existing.isNotEmpty) {
       return existing;
     }
     if (_needsRespawn && _spawnTransport != null) {
-      final fresh = await _spawnTransport();
+      final target = account ?? _accountsStore.activeAccount;
+      final fresh = await _spawnTransport(target);
       if (_closed) {
         fresh.close();
         throw const AcpError(-32000, 'CodeBuddy transport closed');
       }
+      _spawnedAccountId = target?.id;
+      _spawnedProxy = _accountsStore.effectiveProxyFor(target);
       _attachConnection(fresh);
       await _conn.request('initialize', {
         'protocolVersion': 1,
@@ -301,6 +369,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       throw const AcpError(-32000, 'CodeBuddy session/new returned no sessionId');
     }
     _acpSessionId = sid;
+    final bound = account ?? _accountsStore.activeAccount;
+    _spawnedAccountId = bound?.id;
+    _spawnedProxy = _accountsStore.effectiveProxyFor(bound);
 
     if (res['models'] case final Map m when m['availableModels'] is List) {
       _models = [
@@ -704,80 +775,48 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     }
   }
 
+  CodeBuddyAccount? _prepareAccountForTurn({required bool isCompact}) {
+    if (_accountsStore.accounts.isEmpty) return null;
+    if (isCompact) return _accountsStore.activeAccount;
+
+    final mode = _accountsStore.rotationMode;
+    CodeBuddyAccount? target;
+    if ((mode == CodeBuddyRotationMode.random ||
+            mode == CodeBuddyRotationMode.roundRobin) &&
+        _accountsStore.accounts.length >= 2) {
+      if (_freshlyPickedAtStartup && !_usedInitialPick) {
+        _usedInitialPick = true;
+        target = _accountsStore.activeAccount;
+      } else {
+        target = _accountsStore.pickAccountForRequest(
+          currentAccountId: _spawnedAccountId,
+          random: _random,
+        );
+      }
+    } else if (mode == CodeBuddyRotationMode.onQuotaExhausted) {
+      target = _accountsStore.pickAccountForRequest(
+        currentAccountId: _spawnedAccountId,
+        random: _random,
+      );
+    } else {
+      target = _accountsStore.activeAccount;
+    }
+
+    final targetProxy = _accountsStore.effectiveProxyFor(target);
+    if ((target != null &&
+            _spawnedAccountId != null &&
+            target.id != _spawnedAccountId) ||
+        targetProxy != _spawnedProxy) {
+      _dropAndRespawn(clearSynced: true);
+    }
+    return target;
+  }
+
   Future<void> _handleUserMessage(Map<String, Object?> message) async {
     final stopwatch = Stopwatch()..start();
     final uuid = message['uuid'] as String? ?? newUuid();
     final msg = (message['message'] as Map?)?.cast<String, Object?>() ?? const {};
     final content = msg['content'];
-
-    final before = List<Map<String, Object?>>.of(_store.chain);
-    final sessionFile = switch (_store.file) {
-      final path? when File(path).existsSync() => path,
-      _ => null,
-    };
-    final handoff = handoffReminder(
-      before,
-      syncedUuid: _syncedUuid,
-      sessionFile: sessionFile,
-    );
-    final userEntry = _store.append({
-      'type': 'user',
-      'message': {'role': 'user', 'content': content ?? ''},
-      'uuid': uuid,
-    });
-    _emit({
-      'type': 'user',
-      'message': userEntry['message'],
-      'parent_tool_use_id': null,
-      'uuid': uuid,
-      'isReplay': true,
-      'timestamp': userEntry['timestamp'],
-    });
-    _emit({
-      'type': 'command_lifecycle',
-      'command_uuid': uuid,
-      'state': 'started',
-    });
-
-    final String sid;
-    try {
-      await _ready.future;
-      sid = await _ensureAcpSession();
-    } on Object catch (error) {
-      _emit({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': true,
-        'duration_ms': stopwatch.elapsedMilliseconds,
-        'result': error.toString(),
-        'errors': [error.toString()],
-      });
-      return;
-    }
-    if (_cancelBarrier > Duration.zero &&
-        _lastCancelAt != null &&
-        _lastCancelSessionId == sid) {
-      final cancelAt = _lastCancelAt!;
-      final remaining = _cancelBarrier - DateTime.now().difference(cancelAt);
-      if (remaining > Duration.zero) {
-        await Future<void>.delayed(remaining);
-      }
-      if (_lastCancelAt == cancelAt) {
-        _lastCancelAt = null;
-        _lastCancelSessionId = null;
-      }
-    }
-    if (_turnCancelled || _closed) {
-      _emit({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': false,
-        'duration_ms': stopwatch.elapsedMilliseconds,
-        'session_id': _store.sessionId,
-        'stop_reason': 'cancelled',
-      });
-      return;
-    }
 
     final userBlocks = <Map<String, Object?>>[];
     if (content is String) {
@@ -817,205 +856,442 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     final isCompact =
         slashText != null &&
         (slashText == '/compact' || slashText.startsWith('/compact '));
-    final needsFallbackSystemPrompt =
-        !_inlineSystemPromptInCli &&
-        !_sentSystemPrompt &&
-        !isCompact &&
-        launch.systemPrompt.isNotEmpty;
-    final prompt = <Map<String, Object?>>[];
-    if (slashIndex >= 0) {
-      prompt.add(userBlocks[slashIndex]);
-      if (needsFallbackSystemPrompt) {
-        prompt.add({
-          'type': 'text',
-          'text': '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
-        });
-      }
-      if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
-      for (var i = 0; i < userBlocks.length; i++) {
-        if (i != slashIndex) prompt.add(userBlocks[i]);
-      }
-    } else {
-      if (needsFallbackSystemPrompt) {
-        prompt.add({
-          'type': 'text',
-          'text': '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
-        });
-      }
-      if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
-      prompt.addAll(userBlocks);
-    }
-    if (needsFallbackSystemPrompt) {
-      _sentSystemPrompt = true;
-    }
 
-    // Flush any open block left over from an unsolicited background turn
-    // before starting this turn so no streamed reply is ever wiped.
-    _closeOpenBlock();
-    _turnEmittedAny = false;
-    _turnEmittedText = false;
-    _sessionEndSeen = false;
-    _completeDrainWaiters();
-    _seenTools.clear();
-    _completedTools.clear();
-    _autoCompacting = false;
+    var currentTarget = _prepareAccountForTurn(isCompact: isCompact);
+
+    final before = List<Map<String, Object?>>.of(_store.chain);
+    final sessionFile = switch (_store.file) {
+      final path? when File(path).existsSync() => path,
+      _ => null,
+    };
+    final userEntry = _store.append({
+      'type': 'user',
+      'message': {'role': 'user', 'content': content ?? ''},
+      'uuid': uuid,
+    });
+    _emit({
+      'type': 'user',
+      'message': userEntry['message'],
+      'parent_tool_use_id': null,
+      'uuid': uuid,
+      'isReplay': true,
+      'timestamp': userEntry['timestamp'],
+    });
+    _emit({
+      'type': 'command_lifecycle',
+      'command_uuid': uuid,
+      'state': 'started',
+    });
+
+    final triedAccounts = <String>{};
+    final refreshedTokens = <String>{};
+    final maxFailovers = _accountsStore.autoRotateOnQuotaExhausted
+        ? math.min(3, math.max(0, _accountsStore.accounts.length - 1))
+        : 0;
 
     if (isCompact) {
       _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
     }
 
     try {
-      var res = await _conn.request('session/prompt', {
-        'sessionId': sid,
-        'prompt': prompt,
-      });
-      var stopReason = res['stopReason'] as String?;
-      // Fallback: if CodeBuddy CLI's 500ms cancel barrier still short-circuited
-      // this prompt (e.g. under heavy CPU lag where session/cancel arrived late),
-      // retry once after waiting past the barrier.
-      if (stopReason == 'cancelled' &&
-          !_turnCancelled &&
-          !_closed &&
-          !_turnEmittedAny &&
-          _cancelBarrier > Duration.zero) {
-        await Future<void>.delayed(_cancelBarrier);
-        if (!_turnCancelled && !_closed) {
-          _sessionEndSeen = false;
-          res = await _conn.request('session/prompt', {
+      for (var attempt = 0; ; attempt++) {
+        // Proactively refresh an expiring OAuth token before sending a prompt
+        // on a long-lived session so the subprocess picks up fresh credentials.
+        if (currentTarget != null &&
+            currentTarget.expiresAt != null &&
+            (currentTarget.refreshToken?.isNotEmpty ?? false) &&
+            !refreshedTokens.contains(currentTarget.id) &&
+            DateTime.now().millisecondsSinceEpoch >=
+                currentTarget.expiresAt! - 5 * 60 * 1000) {
+          refreshedTokens.add(currentTarget.id);
+          final refreshed = await _tryRefreshAccountToken(currentTarget);
+          if (refreshed != null) {
+            currentTarget = refreshed;
+            _dropAndRespawn(clearSynced: true);
+          }
+        }
+        final handoff = handoffReminder(
+          before,
+          syncedUuid: _syncedUuid,
+          sessionFile: sessionFile,
+        );
+        final String sid;
+        try {
+          await _ready.future;
+          sid = await _ensureAcpSession(account: currentTarget);
+        } on Object catch (error) {
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+            'duration_ms': stopwatch.elapsedMilliseconds,
+            'result': error.toString(),
+            'errors': [error.toString()],
+          });
+          return;
+        }
+        final activeId =
+            currentTarget?.id ??
+            _spawnedAccountId ??
+            _accountsStore.activeAccount?.id;
+        if (activeId != null) triedAccounts.add(activeId);
+
+        if (_cancelBarrier > Duration.zero &&
+            _lastCancelAt != null &&
+            _lastCancelSessionId == sid) {
+          final cancelAt = _lastCancelAt!;
+          final remaining = _cancelBarrier - DateTime.now().difference(cancelAt);
+          if (remaining > Duration.zero) {
+            await Future<void>.delayed(remaining);
+          }
+          if (_lastCancelAt == cancelAt) {
+            _lastCancelAt = null;
+            _lastCancelSessionId = null;
+          }
+        }
+        if (_turnCancelled || _closed) {
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': false,
+            'duration_ms': stopwatch.elapsedMilliseconds,
+            'session_id': _store.sessionId,
+            'stop_reason': 'cancelled',
+          });
+          return;
+        }
+
+        final needsFallbackSystemPrompt =
+            !_inlineSystemPromptInCli &&
+            !_sentSystemPrompt &&
+            !isCompact &&
+            launch.systemPrompt.isNotEmpty;
+        final prompt = <Map<String, Object?>>[];
+        if (slashIndex >= 0) {
+          prompt.add(userBlocks[slashIndex]);
+          if (needsFallbackSystemPrompt) {
+            prompt.add({
+              'type': 'text',
+              'text':
+                  '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
+            });
+          }
+          if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
+          for (var i = 0; i < userBlocks.length; i++) {
+            if (i != slashIndex) prompt.add(userBlocks[i]);
+          }
+        } else {
+          if (needsFallbackSystemPrompt) {
+            prompt.add({
+              'type': 'text',
+              'text':
+                  '<system-reminder>\n${launch.systemPrompt}\n</system-reminder>',
+            });
+          }
+          if (handoff != null) prompt.add({'type': 'text', 'text': handoff});
+          prompt.addAll(userBlocks);
+        }
+        if (needsFallbackSystemPrompt) {
+          _sentSystemPrompt = true;
+        }
+
+        // Flush any open block left over from an unsolicited background turn
+        // before starting this turn so no streamed reply is ever wiped.
+        _closeOpenBlock();
+        _turnEmittedAny = false;
+        _turnEmittedText = false;
+        _sessionEndSeen = false;
+        _turnCredits = null;
+        _turnBillingInput = null;
+        _turnBillingOutput = null;
+        _turnBillingCacheRead = null;
+        _turnBillingCacheWrite = null;
+        _completeDrainWaiters();
+        _seenTools.clear();
+        _completedTools.clear();
+        _autoCompacting = false;
+
+        final activeAccountForTurn = activeId == null
+            ? _accountsStore.activeAccount
+            : _accountsStore.accounts
+                  .where((a) => a.id == activeId)
+                  .firstOrNull ??
+              _accountsStore.activeAccount;
+        final beforeQuota = activeAccountForTurn?.quota;
+        final beforeRemaining =
+            beforeQuota != null &&
+                beforeQuota.error == null &&
+                beforeQuota.effectiveTotal > 0
+            ? beforeQuota.effectiveRemaining
+            : null;
+
+        try {
+          var res = await _conn.request('session/prompt', {
             'sessionId': sid,
             'prompt': prompt,
           });
-          stopReason = res['stopReason'] as String?;
-        }
-      }
-      final cancelled = _turnCancelled || stopReason == 'cancelled';
-      // Drain trailing async `session/update` chunks (CodeBuddy CLI's
-      // `combineSubject.subscribe(async)` may flush the final text or
-      // `[next-button:...]` line a few milliseconds after `session/prompt`
-      // resolves) before closing the open block and emitting `result`.
-      await _drainTrailingUpdates(cancelled: cancelled);
-      _closeOpenBlock();
-      _settleUnfinishedTools(interrupted: cancelled);
-      _syncedUuid = _store.leaf;
-      final rawUsage = res['usage'] is Map
-          ? (res['usage'] as Map).cast<String, Object?>()
-          : const <String, Object?>{};
-      final inputTokens =
-          (rawUsage['inputTokens'] as num?)?.toInt() ?? _usedTokens ?? 0;
-      final outputTokens = (rawUsage['outputTokens'] as num?)?.toInt() ?? 0;
-      final cacheRead = (rawUsage['cachedReadTokens'] as num?)?.toInt() ?? 0;
-      final cacheWrite = (rawUsage['cachedWriteTokens'] as num?)?.toInt() ?? 0;
+          var stopReason = res['stopReason'] as String?;
+          // Fallback: if CodeBuddy CLI's 500ms cancel barrier still short-circuited
+          // this prompt (e.g. under heavy CPU lag where session/cancel arrived late),
+          // retry once after waiting past the barrier.
+          if (stopReason == 'cancelled' &&
+              !_turnCancelled &&
+              !_closed &&
+              !_turnEmittedAny &&
+              _cancelBarrier > Duration.zero) {
+            await Future<void>.delayed(_cancelBarrier);
+            if (!_turnCancelled && !_closed) {
+              _sessionEndSeen = false;
+              res = await _conn.request('session/prompt', {
+                'sessionId': sid,
+                'prompt': prompt,
+              });
+              stopReason = res['stopReason'] as String?;
+            }
+          }
+          final cancelled = _turnCancelled || stopReason == 'cancelled';
+          // Drain trailing async `session/update` chunks (CodeBuddy CLI's
+          // `combineSubject.subscribe(async)` may flush the final text or
+          // `[next-button:...]` line a few milliseconds after `session/prompt`
+          // resolves) before closing the open block and emitting `result`.
+          await _drainTrailingUpdates(cancelled: cancelled);
+          _closeOpenBlock();
+          _settleUnfinishedTools(interrupted: cancelled);
+          _absorbTurnCreditsFromMap(res);
+          var quotaRefreshed = false;
+          if (_turnCredits == null &&
+              !cancelled &&
+              stopReason != 'error' &&
+              stopReason != 'refusal' &&
+              activeAccountForTurn != null &&
+              beforeRemaining != null) {
+            try {
+              final qRes = await _quotaFetcher(
+                activeAccountForTurn,
+                proxy: _accountsStore.effectiveProxyFor(activeAccountForTurn),
+              ).timeout(const Duration(milliseconds: 2500));
+              quotaRefreshed = true;
+              _lastQuotaCheckAt = DateTime.now();
+              if (qRes.account.accessToken != activeAccountForTurn.accessToken) {
+                _accountsStore.upsertAccount(qRes.account);
+              }
+              _accountsStore.updateQuota(activeAccountForTurn.id, qRes.quota);
+              if (qRes.quota.error == null && qRes.quota.effectiveTotal > 0) {
+                final rawDelta = beforeRemaining - qRes.quota.effectiveRemaining;
+                final rounded = (rawDelta * 100).round() / 100.0;
+                if (rounded >= 0) {
+                  _turnCredits = rounded;
+                }
+              }
+            } on Object {
+              // Best-effort credit delta measurement; never fail or stall a turn.
+            }
+          }
+          final rawUsage = res['usage'] is Map
+              ? (res['usage'] as Map).cast<String, Object?>()
+              : const <String, Object?>{};
+          final inputTokens =
+              _turnBillingInput ??
+              (rawUsage['inputTokens'] as num?)?.toInt() ??
+              _usedTokens ??
+              0;
+          final outputTokens =
+              _turnBillingOutput ??
+              (rawUsage['outputTokens'] as num?)?.toInt() ??
+              0;
+          final cacheRead =
+              _turnBillingCacheRead ??
+              (rawUsage['cachedReadTokens'] as num?)?.toInt() ??
+              0;
+          final cacheWrite =
+              _turnBillingCacheWrite ??
+              (rawUsage['cachedWriteTokens'] as num?)?.toInt() ??
+              0;
 
-      if (!cancelled && stopReason == 'error') {
-        final rawErr = res['error'];
-        final baseMsg = switch (rawErr) {
-          {'message': final String m} when m.isNotEmpty => m,
-          final String s when s.isNotEmpty => s,
-          _ => (res['message'] as String?) ?? 'CodeBuddy 执行出错（stopReason: error）',
-        };
-        final rotated = _maybeRotateOnError(baseMsg);
-        if (rotated != null) {
-          _dropAndRespawn(clearSynced: true);
-        }
-        final errText = rotated == null
-            ? baseMsg
-            : '$baseMsg\n（当前账号额度已用尽，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'session_id': _store.sessionId,
-          'stop_reason': 'error',
-          'result': errText,
-          'errors': [errText],
-        });
-      } else if (!cancelled && stopReason == 'refusal' && !_turnEmittedAny) {
-        const refusalMsg = '模型拒绝回复（触发内容安全过滤 / refusal）';
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'session_id': _store.sessionId,
-          'stop_reason': 'refusal',
-          'result': refusalMsg,
-          'errors': const [refusalMsg],
-        });
-      } else if (!cancelled &&
-          (stopReason == 'max_tokens' || stopReason == 'max_turn_requests')) {
-        final limitMsg = stopReason == 'max_tokens'
-            ? '输出达到长度上限（max_tokens），回复可能未完整，可发送「继续」接续生成。'
-            : '已达到单轮最大工具调用步数上限（max_turn_requests），可发送「继续」接续执行。';
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'session_id': _store.sessionId,
-          'stop_reason': stopReason,
-          'result': limitMsg,
-          'errors': [limitMsg],
-          'usage': {
-            'input_tokens': inputTokens,
-            'output_tokens': outputTokens,
-            'cache_read_input_tokens': cacheRead,
-            'cache_creation_input_tokens': cacheWrite,
-          },
-        });
-      } else {
-        _emit({
-          'type': 'result',
-          'subtype': cancelled ? 'error_during_execution' : 'success',
-          'is_error': false,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'session_id': _store.sessionId,
-          'stop_reason': cancelled ? 'cancelled' : (stopReason ?? 'end_turn'),
-          'usage': {
-            'input_tokens': inputTokens,
-            'output_tokens': outputTokens,
-            'cache_read_input_tokens': cacheRead,
-            'cache_creation_input_tokens': cacheWrite,
-          },
-          if (_currentModel != null || _contextSize != null)
-            'modelUsage': {
-              (_currentModel ?? 'codebuddy'): {
-                if (_contextSize != null && _contextSize! > 0)
-                  'contextWindow': _contextSize,
+          if (!cancelled && stopReason == 'error') {
+            final rawErr = res['error'];
+            final baseMsg = switch (rawErr) {
+              {'message': final String m} when m.isNotEmpty => m,
+              final String s when s.isNotEmpty => s,
+              _ =>
+                (res['message'] as String?) ??
+                    'CodeBuddy 执行出错（stopReason: error）',
+            };
+            if (!_turnEmittedAny &&
+                !_turnCancelled &&
+                !_closed &&
+                activeAccountForTurn != null &&
+                _isAuthError(baseMsg) &&
+                !refreshedTokens.contains(activeAccountForTurn.id)) {
+              refreshedTokens.add(activeAccountForTurn.id);
+              final refreshed = await _tryRefreshAccountToken(
+                activeAccountForTurn,
+              );
+              if (refreshed != null) {
+                _dropAndRespawn(clearSynced: true);
+                currentTarget = refreshed;
+                continue;
+              }
+            }
+            final rotated = _maybeRotateOnError(
+              baseMsg,
+              failedAccountId: activeId,
+              excludeIds: triedAccounts,
+            );
+            if (rotated != null) {
+              _dropAndRespawn(clearSynced: true);
+              if (!_turnEmittedAny &&
+                  !_turnCancelled &&
+                  !_closed &&
+                  attempt < maxFailovers) {
+                currentTarget = rotated;
+                continue;
+              }
+            }
+            _syncedUuid = _store.leaf;
+            final errText = rotated == null
+                ? baseMsg
+                : '$baseMsg\n（当前账号已受限，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
+            _emit({
+              'type': 'result',
+              'subtype': 'error_during_execution',
+              'is_error': true,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'session_id': _store.sessionId,
+              'stop_reason': 'error',
+              'result': errText,
+              'errors': [errText],
+            });
+          } else if (!cancelled &&
+              stopReason == 'refusal' &&
+              !_turnEmittedAny) {
+            _syncedUuid = _store.leaf;
+            const refusalMsg = '模型拒绝回复（触发内容安全过滤 / refusal）';
+            _emit({
+              'type': 'result',
+              'subtype': 'error_during_execution',
+              'is_error': true,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'session_id': _store.sessionId,
+              'stop_reason': 'refusal',
+              'result': refusalMsg,
+              'errors': const [refusalMsg],
+            });
+          } else if (!cancelled &&
+              (stopReason == 'max_tokens' ||
+                  stopReason == 'max_turn_requests')) {
+            _syncedUuid = _store.leaf;
+            final limitMsg = stopReason == 'max_tokens'
+                ? '输出达到长度上限（max_tokens），回复可能未完整，可发送「继续」接续生成。'
+                : '已达到单轮最大工具调用步数上限（max_turn_requests），可发送「继续」接续执行。';
+            _emit({
+              'type': 'result',
+              'subtype': 'error_during_execution',
+              'is_error': true,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'session_id': _store.sessionId,
+              'stop_reason': stopReason,
+              'result': limitMsg,
+              'errors': [limitMsg],
+              'usage': {
+                'input_tokens': inputTokens,
+                'output_tokens': outputTokens,
+                'cache_read_input_tokens': cacheRead,
+                'cache_creation_input_tokens': cacheWrite,
               },
-            },
-        });
-      }
-      _maybeCheckQuotaAfterTurn();
-    } on AcpError catch (error) {
-      _closeOpenBlock();
-      _settleUnfinishedTools(interrupted: _turnCancelled);
-      if (_turnCancelled) {
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': false,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'session_id': _store.sessionId,
-          'stop_reason': 'cancelled',
-        });
-      } else if (!error.closed) {
-        final rotated = _maybeRotateOnError(error.message);
-        if (rotated != null) {
-          // Respawn on the next turn so the new account's credentials take effect.
-          _dropAndRespawn(clearSynced: true);
+              'credits': ?_turnCredits,
+            });
+          } else {
+            _syncedUuid = _store.leaf;
+            _emit({
+              'type': 'result',
+              'subtype': cancelled ? 'error_during_execution' : 'success',
+              'is_error': false,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'session_id': _store.sessionId,
+              'stop_reason': cancelled ? 'cancelled' : (stopReason ?? 'end_turn'),
+              'usage': {
+                'input_tokens': inputTokens,
+                'output_tokens': outputTokens,
+                'cache_read_input_tokens': cacheRead,
+                'cache_creation_input_tokens': cacheWrite,
+              },
+              'credits': ?_turnCredits,
+              if (_currentModel != null || _contextSize != null)
+                'modelUsage': {
+                  (_currentModel ?? 'codebuddy'): {
+                    if (_contextSize != null && _contextSize! > 0)
+                      'contextWindow': _contextSize,
+                  },
+                },
+            });
+          }
+          if (!quotaRefreshed) {
+            _maybeCheckQuotaAfterTurn(accountId: activeId);
+          }
+          break;
+        } on AcpError catch (error) {
+          _closeOpenBlock();
+          _settleUnfinishedTools(interrupted: _turnCancelled);
+          if (_turnCancelled) {
+            _emit({
+              'type': 'result',
+              'subtype': 'error_during_execution',
+              'is_error': false,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'session_id': _store.sessionId,
+              'stop_reason': 'cancelled',
+            });
+            break;
+          } else if (!error.closed) {
+            if (!_turnEmittedAny &&
+                !_turnCancelled &&
+                !_closed &&
+                activeAccountForTurn != null &&
+                _isAuthError(error.message) &&
+                !refreshedTokens.contains(activeAccountForTurn.id)) {
+              refreshedTokens.add(activeAccountForTurn.id);
+              final refreshed = await _tryRefreshAccountToken(
+                activeAccountForTurn,
+              );
+              if (refreshed != null) {
+                _dropAndRespawn(clearSynced: true);
+                currentTarget = refreshed;
+                continue;
+              }
+            }
+            final rotated = _maybeRotateOnError(
+              error.message,
+              failedAccountId: activeId,
+              excludeIds: triedAccounts,
+            );
+            if (rotated != null) {
+              // Respawn so the new account's credentials take effect.
+              _dropAndRespawn(clearSynced: true);
+              if (!_turnEmittedAny &&
+                  !_turnCancelled &&
+                  !_closed &&
+                  attempt < maxFailovers) {
+                currentTarget = rotated;
+                continue;
+              }
+            }
+            final errText = rotated == null
+                ? error.message
+                : '${error.message}\n（当前账号已受限，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
+            _emit({
+              'type': 'result',
+              'subtype': 'error_during_execution',
+              'is_error': true,
+              'duration_ms': stopwatch.elapsedMilliseconds,
+              'result': errText,
+              'errors': [errText],
+            });
+            break;
+          } else {
+            break;
+          }
         }
-        final errText = rotated == null
-            ? error.message
-            : '${error.message}\n（当前账号额度已用尽，已自动轮换至「${rotated.displayName}」，请重新发送消息）';
-        _emit({
-          'type': 'result',
-          'subtype': 'error_during_execution',
-          'is_error': true,
-          'duration_ms': stopwatch.elapsedMilliseconds,
-          'result': errText,
-          'errors': [errText],
-        });
       }
     } finally {
       if (isCompact || _autoCompacting) {
@@ -1025,10 +1301,14 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     }
   }
 
-  void _maybeCheckQuotaAfterTurn() {
-    final store = CodeBuddyAccountsStore.instance;
-    if (!store.autoRotateOnQuotaExhausted) return;
-    final active = store.activeAccount;
+  void _maybeCheckQuotaAfterTurn({String? accountId}) {
+    if (!_accountsStore.autoRotateOnQuotaExhausted) return;
+    final active = accountId == null
+        ? _accountsStore.activeAccount
+        : _accountsStore.accounts
+              .where((a) => a.id == accountId)
+              .firstOrNull ??
+          _accountsStore.activeAccount;
     if (active == null) return;
     final now = DateTime.now();
     if (_lastQuotaCheckAt != null &&
@@ -1039,50 +1319,127 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     unawaited(
       fetchCodeBuddyQuota(
         active,
-        proxy: store.effectiveProxyFor(active),
+        proxy: _accountsStore.effectiveProxyFor(active),
       ).then((res) {
         if (res.account.accessToken != active.accessToken) {
-          store.upsertAccount(res.account);
+          _accountsStore.upsertAccount(res.account);
         }
-        store.updateQuota(active.id, res.quota);
+        _accountsStore.updateQuota(active.id, res.quota);
       }).catchError((Object _) {}),
     );
   }
 
-  CodeBuddyAccount? _maybeRotateOnError(String message) {
-    final store = CodeBuddyAccountsStore.instance;
-    if (!store.autoRotateOnQuotaExhausted) return null;
-    if (!_isQuotaExhaustedError(message)) return null;
-    final active = store.activeAccount;
-    if (active == null) return null;
-    final prev = active.quota;
-    final exhaustedSnapshot = CodeBuddyQuotaSnapshot(
-      total: prev?.total ?? 1,
-      remaining: 0,
-      used: prev?.total ?? 1,
-      packages: prev?.packages ?? const [],
-      updatedAt: DateTime.now(),
-    );
-    store.updateQuota(active.id, exhaustedSnapshot);
-    final nowActive = store.activeAccount;
-    if (nowActive != null && nowActive.id != active.id) {
-      return nowActive;
+  CodeBuddyAccount? _maybeRotateOnError(
+    String message, {
+    String? failedAccountId,
+    Set<String> excludeIds = const {},
+  }) {
+    if (!_accountsStore.autoRotateOnQuotaExhausted) return null;
+    final isRateLimit = _isRateLimitError(message);
+    final isQuotaOut = _isQuotaCreditExhaustedError(message);
+    if (!isRateLimit && !isQuotaOut) return null;
+    final failed = failedAccountId == null
+        ? _accountsStore.activeAccount
+        : _accountsStore.accounts
+              .where((a) => a.id == failedAccountId)
+              .firstOrNull ??
+          _accountsStore.activeAccount;
+    if (failed == null) return null;
+
+    if (isRateLimit && !isQuotaOut) {
+      // Temporary rate limit (429 / throttle): cool down without zeroing
+      // the account's cached credit balance.
+      _accountsStore.markRateLimited(failed.id);
+    } else {
+      final prev = failed.quota;
+      final exhaustedSnapshot = CodeBuddyQuotaSnapshot(
+        total: prev?.total ?? 1,
+        remaining: 0,
+        used: prev?.total ?? 1,
+        packages: prev?.packages ?? const [],
+        updatedAt: DateTime.now(),
+      );
+      _accountsStore.updateQuota(failed.id, exhaustedSnapshot);
+      final nowActive = _accountsStore.activeAccount;
+      if (nowActive != null &&
+          nowActive.id != failed.id &&
+          !excludeIds.contains(nowActive.id)) {
+        return nowActive;
+      }
     }
-    return store.rotateToNextAvailableAccount(exhaustedAccountId: active.id);
+    return _accountsStore.rotateToNextAvailableAccount(
+      exhaustedAccountId: failed.id,
+      excludeIds: excludeIds,
+      random: _random,
+    );
   }
 
-  static bool _isQuotaExhaustedError(String message) {
+  Future<CodeBuddyAccount?> _tryRefreshAccountToken(
+    CodeBuddyAccount account,
+  ) async {
+    if (account.refreshToken?.isEmpty ?? true) return null;
+    try {
+      final refreshed = await _tokenRefresher(
+        account,
+        proxy: _accountsStore.effectiveProxyFor(account),
+      ).timeout(const Duration(seconds: 8));
+      if (refreshed != null && refreshed.accessToken.isNotEmpty) {
+        _accountsStore.upsertAccount(refreshed);
+        return _accountsStore.accounts
+                .where((a) => a.id == account.id)
+                .firstOrNull ??
+            refreshed;
+      }
+    } on Object {
+      // Best-effort refresh; caller will fall back to rotation or error.
+    }
+    return null;
+  }
+
+  static bool _isAuthError(String message) {
+    final lower = message.toLowerCase();
+    return const [
+      '401',
+      'unauthorized',
+      'token expired',
+      'invalid token',
+      'invalid_token',
+      'auth failed',
+      'authentication failed',
+      '未授权',
+      '登录已过期',
+      '认证失败',
+      'token 已过期',
+      '令牌过期',
+    ].any(lower.contains);
+  }
+
+  static bool _isRateLimitError(String message) {
+    final lower = message.toLowerCase();
+    return const [
+      '429',
+      'rate limit',
+      'rate_limit',
+      'too many requests',
+      'too_many_requests',
+      'throttl',
+      '限流',
+      '频率',
+      '请求过于频繁',
+    ].any(lower.contains);
+  }
+
+  static bool _isQuotaCreditExhaustedError(String message) {
     final lower = message.toLowerCase();
     return const [
       'quota',
       'credit',
       'insufficient',
       'exhausted',
-      'rate limit',
-      '429',
       '402',
       '额度',
       '积分',
+      '配额',
       '余额不足',
       '用量已满',
       '已用尽',
@@ -1483,12 +1840,56 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       _usageByCategory =
           (meta['codebuddy.ai/usageByCategory'] as Map).cast<String, Object?>();
     }
+    _absorbTurnCreditsFromMap(update);
     if (_usedTokens != beforeUsed || _contextSize != beforeSize) {
       _emit({
         'type': 'system',
         'subtype': 'context_usage',
         'usage': _contextUsage(),
       });
+    }
+  }
+
+  void _absorbTurnCreditsFromMap(Map<String, Object?> payload) {
+    final meta = payload['_meta'];
+    if (meta is Map) {
+      final turnUsage = meta['codebuddy.ai/turnUsage'];
+      if (turnUsage is Map) {
+        final total = turnUsage['total'];
+        if (total is Map) {
+          if (total['credits'] case final num c when c >= 0) {
+            _turnCredits = c.toDouble();
+          }
+          final usage = total['usage'];
+          if (usage is Map) {
+            if (usage['input_tokens'] case final num v) {
+              _turnBillingInput = v.toInt();
+            }
+            if (usage['output_tokens'] case final num v) {
+              _turnBillingOutput = v.toInt();
+            }
+            if (usage['cache_read_input_tokens'] case final num v) {
+              _turnBillingCacheRead = v.toInt();
+            }
+            if (usage['cache_creation_input_tokens'] case final num v) {
+              _turnBillingCacheWrite = v.toInt();
+            }
+          }
+        }
+      }
+    }
+    if (payload['credits'] case final num c when c >= 0) {
+      _turnCredits = c.toDouble();
+    }
+    if (payload['cost'] case final Map cost) {
+      final currency = '${cost['currency'] ?? ''}'.trim().toLowerCase();
+      if ((currency == 'credits' ||
+              currency == 'credit' ||
+              currency == '积分') &&
+          cost['amount'] is num) {
+        final amount = (cost['amount'] as num).toDouble();
+        if (amount >= 0) _turnCredits = amount;
+      }
     }
   }
 

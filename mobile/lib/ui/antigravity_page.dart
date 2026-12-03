@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:bao_link/bao_link.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -529,15 +532,58 @@ class _AntigravityPageState extends State<AntigravityPage> {
             children: [
               Row(
                 children: [
-                  Text(
-                    '导入 Cockpit Tools JSON',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
+                  Expanded(
+                    child: Text(
+                      '导入 Cockpit Tools JSON',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            try {
+                              final files = await FilePicker.pickFiles(
+                                type: FileType.custom,
+                                allowedExtensions: const ['json', 'txt'],
+                              );
+                              if (files.isEmpty) {
+                                return;
+                              }
+                              setSheetState(() => busy = true);
+                              var totalCount = 0;
+                              for (final f in files) {
+                                final text = utf8.decode(await f.readAsBytes());
+                                if (text.trim().isEmpty) continue;
+                                final res = await widget.link.agy({
+                                  'action': 'import',
+                                  'json': text,
+                                });
+                                totalCount +=
+                                    (res['count'] as num?)?.toInt() ?? 0;
+                              }
+                              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                              if (!mounted) return;
+                              showBToast(context, '成功导入 $totalCount 个账号');
+                              await _load(silent: true);
+                            } on Object catch (failure) {
+                              if (mounted) {
+                                showBToast(
+                                  context,
+                                  _formatError(failure),
+                                  isError: true,
+                                );
+                              }
+                              setSheetState(() => busy = false);
+                            }
+                          },
+                    icon: const Icon(Icons.upload_file_rounded, size: 16),
+                    label: const Text('选文件'),
+                  ),
                   TextButton.icon(
                     onPressed: () async {
                       final data = await Clipboard.getData('text/plain');

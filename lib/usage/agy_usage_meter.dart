@@ -12,9 +12,17 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     required super.session,
     required super.provider,
     super.providerName,
+    this.protocol = 'agy',
+    this.defaultModel = 'antigravity',
     this.effort,
     super.clock,
   }) : _now = clock ?? DateTime.now;
+
+  /// The protocol recorded in [UsageCall.protocol] (`agy`, `codebuddy`, …).
+  final String protocol;
+
+  /// Fallback model name when the CLI did not report one.
+  final String defaultModel;
 
   /// The thinking level asked for.
   final String? effort;
@@ -53,12 +61,12 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     int count(String key) => (usage[key] as num?)?.toInt() ?? 0;
     final input = count('input_tokens');
     final output = count('output_tokens');
-    // Stopped before agy said what it took: nothing to keep.
-    if (!failed && input == 0 && output == 0) return;
+    // Stopped before the CLI streamed anything or reported token usage: nothing to keep.
+    if (!failed && input == 0 && output == 0 && _first == null) return;
     final model = switch (result['modelUsage']) {
       final Map<Object?, Object?> models when models.isNotEmpty =>
         '${models.keys.first}',
-      _ => _model ?? 'antigravity',
+      _ => _model ?? defaultModel,
     };
     final first = _first;
     record(
@@ -70,11 +78,13 @@ class AgyUsageMeter extends ClaudeUsageMeter {
         error: failed ? '${result['result'] ?? 'error'}' : null,
         provider: provider,
         providerName: providerName,
-        protocol: 'agy',
+        protocol: protocol,
         model: model,
         effort: effort,
         session: session(),
-        stopReason: failed ? null : 'end_turn',
+        stopReason: failed
+            ? null
+            : (result['stop_reason'] as String? ?? 'end_turn'),
         input: input,
         output: output,
         cacheRead: count('cache_read_input_tokens'),

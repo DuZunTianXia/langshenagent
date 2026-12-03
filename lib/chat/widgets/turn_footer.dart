@@ -98,6 +98,19 @@ class TurnFooter extends StatelessWidget {
     return '\$${usd.toStringAsFixed(digits)}';
   }
 
+  /// Formats CodeBuddy credit consumption without trailing zeroes (`2.5 积分`).
+  static String formatCredits(double credits) {
+    final rounded = (credits * 100).round() / 100.0;
+    if (rounded == rounded.roundToDouble()) {
+      return '${rounded.round()} 积分';
+    }
+    var text = rounded.toStringAsFixed(2);
+    if (text.endsWith('0')) {
+      text = text.substring(0, text.length - 1);
+    }
+    return '$text 积分';
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -161,6 +174,7 @@ class TurnFooter extends StatelessWidget {
   List<Widget> _stats(AppLocalizations l10n) {
     final speed = usage?.tokensPerSecond;
     final costText = _costText();
+    final credits = usage?.credits;
     final tokens = usage?.totalTokens;
     return [
       if (worked case final worked?)
@@ -174,6 +188,11 @@ class TurnFooter extends StatelessWidget {
           icon: _zapIcon,
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedHint,
+        ),
+      if (credits != null)
+        _Stat(
+          text: '消耗 ${formatCredits(credits)}',
+          hint: '本次任务消耗的 CodeBuddy 积分',
         ),
       if (costText != null) _Stat(text: costText, hint: l10n.turnCostHint),
       if (tokens != null && tokens > 0)

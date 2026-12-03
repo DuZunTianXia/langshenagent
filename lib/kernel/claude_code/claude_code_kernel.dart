@@ -805,6 +805,17 @@ class ClaudeCodeKernel
           session: () => _sessionId,
           provider: provider.id,
           providerName: provider.name,
+          protocol: 'agy',
+          defaultModel: 'antigravity',
+          effort: effort,
+        ),
+        (final provider, _) when codebuddy => AgyUsageMeter(
+          record: (call, {trace}) => UsageLedger.current.record(call),
+          session: () => _sessionId,
+          provider: provider.id,
+          providerName: provider.name,
+          protocol: 'codebuddy',
+          defaultModel: 'codebuddy',
           effort: effort,
         ),
         null => ClaudeUsageMeter(
@@ -1299,6 +1310,7 @@ class ClaudeCodeKernel
         outputTokens: streamed.outputTokens,
         tokensPerSecond: streamed.tokensPerSecond,
         costUsd: usage?.costUsd,
+        credits: usage?.credits,
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
@@ -1307,6 +1319,7 @@ class ClaudeCodeKernel
         outputTokens: usage.outputTokens,
         tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
+        credits: usage.credits,
       );
     }
     for (final MapEntry(key: id, value: permission) in _permissions.entries) {
@@ -2488,8 +2501,12 @@ class ClaudeCodeKernel
           ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0)),
           outputTokens: claudeInt(usage['output_tokens']),
           costUsd: turnCost,
+          credits: (message['credits'] as num?)?.toDouble(),
         ),
-        _ => TurnUsage(costUsd: turnCost),
+        _ => TurnUsage(
+          costUsd: turnCost,
+          credits: (message['credits'] as num?)?.toDouble(),
+        ),
       },
     );
     unawaited(_refreshContext(completed: _custom == null || _onAcp));
@@ -3813,12 +3830,12 @@ class ClaudeCodeKernel
 
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.
+  ///
+  /// Note: CodeBuddy's active account and proxy are managed dynamically inside
+  /// [CodeBuddyTransport] (supporting per-request random/round-robin rotation,
+  /// failover, token refresh, and manual account switches without tearing down
+  /// the kernel or causing relaunch loops during [_launch]).
   String _providerKeyOf(String? model) => switch (_resolveCustom(model)) {
-    (final provider, final info)
-        when provider.protocolOf(info) == ProviderProtocol.codebuddy =>
-      '${provider.id}|${provider.launchFingerprint}|'
-          '${CodeBuddyAccountsStore.instance.activeAccount?.id ?? ''}|'
-          '${CodeBuddyAccountsStore.instance.effectiveProxyFor(CodeBuddyAccountsStore.instance.activeAccount) ?? ''}',
     (final provider, _) => '${provider.id}|${provider.launchFingerprint}',
     null => '',
   };
@@ -3853,10 +3870,10 @@ class ClaudeCodeKernel
   bool get _conversationStarted => _sent.isNotEmpty || _context.resume != null;
 
   void _codeBuddyAccountsChanged() {
-    if (_disposed || _transport == null) return;
-    if (_launched?.codebuddy == true && _providerKey != _launchedProvider) {
-      release();
-    }
+    if (_disposed) return;
+    // CodeBuddyTransport handles account rotation, manual account switches,
+    // token refreshes, and proxy changes on the next turn without tearing down
+    // the active kernel mid-flight.
   }
 
   void _providersChanged() {

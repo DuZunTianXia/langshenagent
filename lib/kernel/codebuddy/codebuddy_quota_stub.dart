@@ -11,3 +11,8 @@ fetchCodeBuddyQuota(CodeBuddyAccount account, {String? proxy}) async => (
     error: '当前平台不支持额度查询',
   ),
 );
+
+Future<CodeBuddyAccount?> refreshCodeBuddyToken(
+  CodeBuddyAccount account, {
+  String? proxy,
+}) async => null;
