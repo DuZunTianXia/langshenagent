@@ -2,6 +2,6 @@
   "version": "1.0.43",
   "build": 44,
   "apk": "/mobile-v1.0.43/langshenagent-1.0.43.apk",
-  "size": 112806092,
-  "notes": "统一账号卡片样式并新增当前总积分汇总显示、同步官方 Antigravity 图标、对齐 CodeBuddy 额度与异常展示"
+  "size": 107890892,
+  "notes": "LangshenAgent 1.0.43"
 }
