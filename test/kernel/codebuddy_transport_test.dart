@@ -640,4 +640,803 @@ void main() {
     await sub.cancel();
     transport.close();
   });
+
+  test('CodeBuddyTransport waits past CodeBuddy CLI cancel barrier before sending follow-up prompt', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final promptResponders = <Object?, void Function(String stopReason)>{};
+    DateTime? lastCancelAt;
+    var shortCircuited = false;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-barrier-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        // Mirror CodeBuddy CLI's AcpView.executePrompt cancel barrier (100ms in test).
+        if (lastCancelAt != null &&
+            DateTime.now().difference(lastCancelAt!) <
+                const Duration(milliseconds: 100)) {
+          shortCircuited = true;
+          acp.respond(id, {'stopReason': 'cancelled'});
+          return;
+        }
+        promptResponders[id] = (reason) => acp.respond(id, {'stopReason': reason});
+      } else if (method == 'session/cancel') {
+        lastCancelAt = DateTime.now();
+        if (promptResponders.isNotEmpty) {
+          final key = promptResponders.keys.first;
+          promptResponders.remove(key)!('cancelled');
+        }
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+      cancelBarrier: const Duration(milliseconds: 140),
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'first'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'priority': 'now',
+      'message': {'role': 'user', 'content': 'second'},
+    });
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'int-barrier',
+      'request': {'subtype': 'interrupt'},
+    });
+
+    // Wait past the 140ms barrier so u2 is dispatched.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(shortCircuited, isFalse);
+    expect(promptResponders.length, 1);
+
+    promptResponders.remove(promptResponders.keys.first)!('end_turn');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final results = events.where((e) => e['type'] == 'result').toList();
+    expect(results.length, 2);
+    expect(results[0]['stop_reason'], 'cancelled');
+    expect(results[1]['stop_reason'], 'end_turn');
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport respawns ACP process cleanly on rewind', () async {
+    var spawnedCount = 0;
+    final transports = <_FakeAcpTransport>[];
+
+    _FakeAcpTransport makeAcp() {
+      final idx = ++spawnedCount;
+      final acp = _FakeAcpTransport();
+      acp.onWrite = (msg) {
+        final id = msg['id'];
+        final method = msg['method'];
+        if (method == 'initialize') {
+          acp.respond(id, {'protocolVersion': 1});
+        } else if (method == 'session/new') {
+          acp.respond(id, {'sessionId': 'cb-proc-$idx'});
+        } else if (method == 'session/set_model') {
+          acp.respond(id, {});
+        } else if (method == 'session/prompt') {
+          acp.notify('session/update', {
+            'sessionId': 'cb-proc-$idx',
+            'update': {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': {'type': 'text', 'text': 'Reply from proc $idx'},
+            },
+          });
+          acp.respond(id, {'stopReason': 'end_turn'});
+        }
+      };
+      transports.add(acp);
+      return acp;
+    }
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      makeAcp(),
+      spawnTransport: () async => makeAcp(),
+    );
+    final events = <Map<String, Object?>>[];
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'Turn 1'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(spawnedCount, 1);
+
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'rw-respawn',
+      'request': {
+        'subtype': 'rewind_conversation',
+        'target_message_uuid': 'u1',
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    // Old process was closed, but transport did NOT emit ClaudeExit.
+    expect(events.where((e) => e['type'] == 'exit'), isEmpty);
+
+    // Next turn spawns a brand-new ACP process and succeeds.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'message': {'role': 'user', 'content': 'Turn 2 after rewind'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(spawnedCount, 2);
+    final results = events.where((e) => e['type'] == 'result').toList();
+    expect(results.length, 2);
+    expect(results[1]['stop_reason'], 'end_turn');
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport surfaces refusal as error and settles unfinished tools on cancel', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final promptResponders = <Object?, void Function(String stopReason)>{};
+    var promptNum = 0;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-err-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        promptNum++;
+        if (promptNum == 1) {
+          acp.respond(id, {'stopReason': 'refusal'});
+        } else {
+          acp.notify('session/update', {
+            'sessionId': 'cb-err-1',
+            'update': {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 't-hang',
+              'kind': 'execute',
+              'title': 'Run long build',
+              'rawInput': {'command': 'sleep 60'},
+            },
+          });
+          promptResponders[id] = (reason) => acp.respond(id, {'stopReason': reason});
+        }
+      } else if (method == 'session/cancel') {
+        if (promptResponders.isNotEmpty) {
+          final key = promptResponders.keys.first;
+          promptResponders.remove(key)!('cancelled');
+        }
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Turn 1: refusal with no assistant text -> surfaces error.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-refusal',
+      'message': {'role': 'user', 'content': 'refused prompt'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final firstResult = events.firstWhere((e) => e['type'] == 'result');
+    expect(firstResult['is_error'], isTrue);
+    expect(firstResult['stop_reason'], 'refusal');
+
+    // Turn 2: cancelled while tool call is in-flight -> synthetic tool_result emitted.
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-tool',
+      'message': {'role': 'user', 'content': 'run build'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'int-tool',
+      'request': {'subtype': 'interrupt'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    final toolResults = events.where((e) {
+      if (e['type'] != 'user') return false;
+      final content = (e['message'] as Map?)?['content'];
+      return content is List &&
+          content.any((b) => b is Map && b['type'] == 'tool_result' && b['tool_use_id'] == 't-hang');
+    }).toList();
+    expect(toolResults.length, 1);
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport force-respawns hung cancel after cancelGrace and runs queued priority=now turn', () async {
+    var spawnedCount = 0;
+
+    _FakeAcpTransport makeAcp() {
+      final idx = ++spawnedCount;
+      final acp = _FakeAcpTransport();
+      acp.onWrite = (msg) {
+        final id = msg['id'];
+        final method = msg['method'];
+        if (method == 'initialize') {
+          acp.respond(id, {'protocolVersion': 1});
+        } else if (method == 'session/new') {
+          acp.respond(id, {'sessionId': 'cb-grace-$idx'});
+        } else if (method == 'session/set_model') {
+          acp.respond(id, {});
+        } else if (method == 'session/prompt') {
+          if (idx == 1) {
+            // Simulate a wedged first process that ignores session/cancel.
+            return;
+          }
+          acp.notify('session/update', {
+            'sessionId': 'cb-grace-$idx',
+            'update': {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': {'type': 'text', 'text': 'Recovered on proc $idx'},
+            },
+          });
+          acp.respond(id, {'stopReason': 'end_turn'});
+        }
+      };
+      return acp;
+    }
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      makeAcp(),
+      cancelGrace: const Duration(milliseconds: 80),
+      spawnTransport: () async => makeAcp(),
+    );
+    final events = <Map<String, Object?>>[];
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-hang',
+      'message': {'role': 'user', 'content': 'hung turn'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-now',
+      'priority': 'now',
+      'message': {'role': 'user', 'content': 'urgent turn'},
+    });
+
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    expect(spawnedCount, 2);
+    expect(events.where((e) => e['type'] == 'exit'), isEmpty);
+    final results = events.where((e) => e['type'] == 'result').toList();
+    expect(results.length, 2);
+    expect(results[0]['stop_reason'], 'cancelled');
+    expect(results[1]['stop_reason'], 'end_turn');
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport emits Write create payload and Edit structuredPatch diff', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-diff-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        // 1. Write new file: diff in tool_call, plain text summary in completed update.
+        acp.notify('session/update', {
+          'sessionId': 'cb-diff-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-write',
+            'kind': 'edit',
+            'title': 'Write /tmp/new_script.py',
+            'content': [
+              {
+                'type': 'diff',
+                'path': '/tmp/new_script.py',
+                'oldText': null,
+                'newText': 'print("hello")\n',
+              },
+            ],
+            'locations': [
+              {'path': '/tmp/new_script.py'},
+            ],
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-diff-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-write',
+            'status': 'completed',
+            'content': [
+              {
+                'type': 'content',
+                'content': {
+                  'type': 'text',
+                  'text': 'Successfully created and wrote to new file: /tmp/new_script.py',
+                },
+              },
+            ],
+          },
+        });
+
+        // 2. Edit existing file: diff with oldText -> structuredPatch with -/+ lines.
+        acp.notify('session/update', {
+          'sessionId': 'cb-diff-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-edit',
+            'kind': 'edit',
+            'title': 'Edit `version.go`',
+            'content': [
+              {
+                'type': 'diff',
+                'path': '/tmp/version.go',
+                'oldText': 'package version\n\nvar Version = "1.2.7"\n',
+                'newText': 'package version\n\nvar Version = "1.2.8"\n',
+              },
+            ],
+            'locations': [
+              {'path': '/tmp/version.go'},
+            ],
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-diff-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-edit',
+            'status': 'completed',
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-diff',
+      'message': {'role': 'user', 'content': 'edit files'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    // Verify Write tool_use + tool_use_result(type: create, content: ...).
+    final writeUse = events.firstWhere(
+      (e) =>
+          e['type'] == 'assistant' &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['id'] == 'call-write',
+          ),
+    );
+    final writeBlock =
+        ((writeUse['message'] as Map)['content'] as List).first as Map;
+    expect(writeBlock['name'], 'Write');
+    expect((writeBlock['input'] as Map)['content'], 'print("hello")\n');
+
+    final writeResult = events.firstWhere(
+      (e) =>
+          e['type'] == 'user' &&
+          ((e['message'] as Map)['content'] is List) &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['tool_use_id'] == 'call-write',
+          ),
+    );
+    final writeStruct = writeResult['tool_use_result'] as Map?;
+    expect(writeStruct?['type'], 'create');
+    expect(writeStruct?['filePath'], '/tmp/new_script.py');
+    expect(writeStruct?['content'], 'print("hello")\n');
+
+    // Verify Edit tool_use + tool_use_result(structuredPatch: [...]).
+    final editResult = events.firstWhere(
+      (e) =>
+          e['type'] == 'user' &&
+          ((e['message'] as Map)['content'] is List) &&
+          ((e['message'] as Map)['content'] as List).any(
+            (b) => b is Map && b['tool_use_id'] == 'call-edit',
+          ),
+    );
+    final editStruct = editResult['tool_use_result'] as Map?;
+    expect(editStruct?['filePath'], '/tmp/version.go');
+    final patches = editStruct?['structuredPatch'] as List?;
+    expect(patches, isNotNull);
+    expect(patches!.length, 1);
+    final lines = (patches.first as Map)['lines'] as List;
+    expect(lines, contains('-var Version = "1.2.7"'));
+    expect(lines, contains('+var Version = "1.2.8"'));
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport maps native tool names, emits commands_changed, and defers empty tool_use persistence', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final store = SessionStore(sessionId: 'sess-parity', cwd: '/tmp/proj');
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-parity-1'});
+      } else if (method == 'session/set_model') {
+        acp.respond(id, {});
+      } else if (method == 'session/prompt') {
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'available_commands_update',
+            'availableCommands': [
+              {'name': 'compact', 'description': 'Compact conversation'},
+            ],
+          },
+        });
+        // Placeholder tool_call with empty input, followed by update with real input.
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-glob',
+            'kind': 'search',
+            'title': 'Find *.dart',
+            'rawInput': <String, Object?>{},
+            '_meta': {'codebuddy.ai/toolName': 'Glob'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-glob',
+            'status': 'completed',
+            'rawInput': {'pattern': '**/*.dart'},
+            'rawOutput': {'text': 'lib/main.dart'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-ws',
+            'kind': 'fetch',
+            'title': '"flutter acp"',
+            'rawInput': {'query': 'flutter acp'},
+            '_meta': {'codebuddy.ai/toolName': 'WebSearch'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-ws',
+            'status': 'completed',
+            'rawOutput': {'text': 'results'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'call-agent',
+            'kind': 'other',
+            'title': 'general-purpose',
+            'rawInput': {'description': 'Audit code', 'prompt': 'Check files'},
+            '_meta': {'codebuddy.ai/toolName': 'Agent'},
+          },
+        });
+        acp.notify('session/update', {
+          'sessionId': 'cb-parity-1',
+          'update': {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'call-agent',
+            'status': 'completed',
+            'rawOutput': {'text': 'done'},
+          },
+        });
+        acp.respond(id, {'stopReason': 'end_turn'});
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(cwd: '/tmp/proj', model: 'glm-5.3-flash'),
+      acp,
+      sessionStore: store,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    transport.write({
+      'type': 'user',
+      'uuid': 'u-parity',
+      'message': {'role': 'user', 'content': 'run tools'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    // commands_changed emitted for slash command picker.
+    final cmdChanged = events.where(
+      (e) => e['type'] == 'system' && e['subtype'] == 'commands_changed',
+    );
+    expect(cmdChanged.length, 1);
+
+    // Persisted SessionStore has Glob (with non-empty input!), WebSearch, and Agent.
+    final toolUses = [
+      for (final entry in store.chain)
+        if (entry['type'] == 'assistant')
+          for (final b in ((entry['message'] as Map)['content'] as List))
+            if (b is Map && b['type'] == 'tool_use') b,
+    ];
+    expect(toolUses.map((b) => b['name']).toList(), ['Glob', 'WebSearch', 'Agent']);
+    expect((toolUses.first['input'] as Map)['pattern'], '**/*.dart');
+
+    // CLI args builder includes system prompt and add-dir on POSIX, omits inline multiline prompt on Windows.
+    final posixArgs = buildCodeBuddyCliArgs(
+      const ClaudeLaunch(
+        cwd: '/tmp/proj',
+        directories: ['/tmp/extra'],
+        permissionMode: 'acceptEdits',
+        autocompact: 200000,
+      ),
+      isWindows: false,
+    );
+    expect(posixArgs, containsAllInOrder(['--add-dir', '/tmp/extra']));
+    expect(posixArgs, containsAllInOrder(['--permission-mode', 'acceptEdits']));
+    expect(posixArgs, containsAllInOrder(['--autocompact', '200000']));
+    expect(posixArgs, contains('--append-system-prompt'));
+
+    final winArgs = buildCodeBuddyCliArgs(
+      const ClaudeLaunch(cwd: '/tmp/proj', approvesAll: true),
+      isWindows: true,
+    );
+    expect(winArgs, contains('-y'));
+    expect(winArgs, isNot(contains('--append-system-prompt')));
+
+    await sub.cancel();
+    transport.close();
+  });
+
+  test('CodeBuddyTransport handles permission_suggestions, acceptEdits without kind, AskUserQuestion answers, and ExitPlanMode plan', () async {
+    final acp = _FakeAcpTransport();
+    final events = <Map<String, Object?>>[];
+    final permissionResponses = <Object?, Map<String, Object?>>{};
+    Map<String, Object?>? resolveInterruptionParams;
+
+    acp.onWrite = (msg) {
+      final id = msg['id'];
+      final method = msg['method'];
+      if (method == 'initialize') {
+        acp.respond(id, {'protocolVersion': 1});
+      } else if (method == 'session/new') {
+        acp.respond(id, {'sessionId': 'cb-perm-1'});
+      } else if (method == 'session/set_model' ||
+          method == 'session/set_config_option') {
+        acp.respond(id, {});
+      } else if (method == '_codebuddy.ai/resolveInterruption') {
+        resolveInterruptionParams = (msg['params'] as Map).cast<String, Object?>();
+        acp.respond(id, {'resolved': true, 'queued': false});
+      } else if (method == null && msg.containsKey('result')) {
+        permissionResponses[id] = (msg['result'] as Map).cast<String, Object?>();
+      }
+    };
+
+    final transport = CodeBuddyTransport.forTest(
+      const ClaudeLaunch(
+        cwd: '/tmp/proj',
+        model: 'glm-5.3-flash',
+        permissionMode: 'acceptEdits',
+      ),
+      acp,
+    );
+    final sub = transport.messages.listen(events.add);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // 1. acceptEdits auto-approves Edit even when CodeBuddy omits `kind` and `title`.
+    acp._incoming.add({
+      'jsonrpc': '2.0',
+      'id': 'perm-edit-1',
+      'method': 'session/request_permission',
+      'params': {
+        'sessionId': 'cb-perm-1',
+        'options': [
+          {'kind': 'allow_always', 'name': 'Always Allow', 'optionId': 'allow_always'},
+          {'kind': 'allow_once', 'name': 'Allow', 'optionId': 'allow'},
+          {'kind': 'reject_once', 'name': 'Reject', 'optionId': 'reject'},
+        ],
+        'toolCall': {
+          'toolCallId': 'call-edit-1',
+          'rawInput': {'file_path': '/tmp/a.dart'},
+          '_meta': {'codebuddy.ai/toolName': 'Edit'},
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(
+      (permissionResponses['perm-edit-1']?['outcome'] as Map?)?['optionId'],
+      'allow_always',
+    );
+
+    // 2. Bash permission emits permission_suggestions and honors Always Allow.
+    acp._incoming.add({
+      'jsonrpc': '2.0',
+      'id': 'perm-bash-1',
+      'method': 'session/request_permission',
+      'params': {
+        'sessionId': 'cb-perm-1',
+        'options': [
+          {'kind': 'allow_always', 'name': 'Always Allow', 'optionId': 'allow_always'},
+          {'kind': 'allow_once', 'name': 'Allow', 'optionId': 'allow'},
+          {'kind': 'reject_once', 'name': 'Reject', 'optionId': 'reject'},
+        ],
+        'toolCall': {
+          'toolCallId': 'call-bash-1',
+          'rawInput': {'command': 'git status'},
+          '_meta': {'codebuddy.ai/toolName': 'Bash'},
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final bashCtrl = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_request' &&
+          (e['request'] as Map)['tool_name'] == 'Bash',
+    );
+    final bashReq = bashCtrl['request'] as Map;
+    expect(bashReq['permission_suggestions'], isA<List>());
+    expect((bashReq['permission_suggestions'] as List), isNotEmpty);
+
+    transport.write({
+      'type': 'control_response',
+      'response': {
+        'request_id': bashCtrl['request_id'],
+        'response': {
+          'behavior': 'allow',
+          'updatedPermissions': bashReq['permission_suggestions'],
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(
+      (permissionResponses['perm-bash-1']?['outcome'] as Map?)?['optionId'],
+      'allow_always',
+    );
+
+    // 3. Switch to bypassPermissions: AskUserQuestion and ExitPlanMode STILL prompt.
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'mode-bypass',
+      'request': {'subtype': 'set_permission_mode', 'mode': 'bypassPermissions'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    acp._incoming.add({
+      'jsonrpc': '2.0',
+      'id': 'perm-ask-1',
+      'method': 'session/request_permission',
+      'params': {
+        'sessionId': 'cb-perm-1',
+        'options': [
+          {'kind': 'allow_once', 'name': 'Allow', 'optionId': 'allow'},
+          {'kind': 'reject_once', 'name': 'Reject', 'optionId': 'reject'},
+        ],
+        'toolCall': {
+          'toolCallId': 'call-ask-1',
+          'rawInput': {
+            'questions': [
+              {'question': 'Framework?', 'options': [{'label': 'Flutter'}]},
+            ],
+          },
+          '_meta': {'codebuddy.ai/toolName': 'AskUserQuestion'},
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final askCtrl = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_request' &&
+          (e['request'] as Map)['tool_name'] == 'AskUserQuestion',
+    );
+    transport.write({
+      'type': 'control_response',
+      'response': {
+        'request_id': askCtrl['request_id'],
+        'response': {
+          'behavior': 'allow',
+          'updatedInput': {
+            'answers': {'Framework?': 'Flutter'},
+          },
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(resolveInterruptionParams?['toolCallId'], 'call-ask-1');
+    expect(resolveInterruptionParams?['decision'], 'allow');
+    expect(
+      (resolveInterruptionParams?['answers'] as Map?)?['Framework?'],
+      'Flutter',
+    );
+
+    // 4. ExitPlanMode carries plan markdown from _meta['codebuddy.ai/plan'].
+    acp._incoming.add({
+      'jsonrpc': '2.0',
+      'id': 'perm-plan-1',
+      'method': 'session/request_permission',
+      'params': {
+        'sessionId': 'cb-perm-1',
+        'options': [
+          {'kind': 'allow_once', 'name': 'Allow', 'optionId': 'allow'},
+          {'kind': 'reject_once', 'name': 'Reject', 'optionId': 'reject'},
+        ],
+        'toolCall': {
+          'toolCallId': 'call-plan-1',
+          'rawInput': <String, Object?>{},
+          '_meta': {
+            'codebuddy.ai/toolName': 'ExitPlanMode',
+            'codebuddy.ai/plan': '# My Plan\n1. Step one',
+          },
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final planCtrl = events.firstWhere(
+      (e) =>
+          e['type'] == 'control_request' &&
+          (e['request'] as Map)['tool_name'] == 'ExitPlanMode',
+    );
+    expect(
+      ((planCtrl['request'] as Map)['input'] as Map)['plan'],
+      '# My Plan\n1. Step one',
+    );
+
+    await sub.cancel();
+    transport.close();
+  });
 }

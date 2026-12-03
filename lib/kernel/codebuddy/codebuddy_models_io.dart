@@ -67,7 +67,7 @@ probeCodeBuddyCli() async {
     }).timeout(const Duration(seconds: 15));
 
     final session = await conn.request('session/new', {
-      'cwd': Directory.current.path,
+      'cwd': Directory.systemTemp.path,
       'mcpServers': const <Object?>[],
     }).timeout(const Duration(seconds: 15));
 
