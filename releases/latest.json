@@ -1,45 +1,45 @@
 {
-  "version": "2.0.16+49",
-  "pubDate": "2026-12-03T18:27:12.218422Z",
+  "version": "2.0.17+50",
+  "pubDate": "2026-12-03T18:52:02.165804Z",
   "notes": {
-    "en": "### CodeBuddy Multi-Account Rotation, Per-Turn Credits & Usage Stats\n- **Per-Request Random & Round-Robin Rotation**: Adds four account scheduling modes (`Fixed`, `On Quota Exhausted`, `Random`, `Round-Robin`) synced across desktop and mobile, skipping exhausted and rate-limited accounts and transparently retrying on quota or `429` errors.\n- **Per-Turn Credit Consumption in Replies**: Shows exact CodeBuddy credits spent (`消耗 X 积分`) in desktop and mobile reply footers (reading ACP `turnUsage` credits with automatic billing balance delta fallback) and persists them with session history.\n- **Usage Statistics Recording**: Wires CodeBuddy turns into `UsageLedger` so Settings → Usage Statistics records every CodeBuddy request's duration, TTFT, model, and token counts.\n- **OAuth Token Auto-Refresh & Manual Refresh**: Proactively refreshes expiring tokens and transparently retries on `401` auth errors during long conversations, plus adds per-account and batch Refresh Token buttons on desktop and mobile.\n\n### Live CLI Progress, Antigravity CLI Update & Batch File Import\n- **Live CLI Install/Update Progress**: Streams real-time progress bar, percentage, stage, elapsed time, and live log tail while installing or updating Antigravity and CodeBuddy CLIs, and adds an always-visible Update CLI button for Antigravity.\n- **Multi-File JSON Account Import**: Both Antigravity and CodeBuddy now support selecting one or multiple local JSON files on desktop and mobile for fast batch account imports.\n- **Stable macOS Code Signature**: Signs macOS builds with a persistent certificate so Screen Recording and Accessibility permissions survive future auto-updates after one final authorization.",
-    "zh": "### CodeBuddy 多账号轮询、积分消耗与调用统计\n- **每次请求随机 / 顺序轮询账号**：新增「固定账号 / 限额切换 / 随机轮询 / 顺序轮询」四种策略（桌面端与移动端同步）；开启随机轮询后每次请求自动分散到不同健康账号，跳过已耗尽和限流冷却账号，遇限额或 `429` 限流时**自动换号并无感重试**。\n- **回复底部显示本次任务积分消耗**：桌面端与移动端回复底栏均展示「消耗 X 积分」（优先直取 ACP 账单字段，兜底按本轮前后真实余额差值计算），并随会话持久化。\n- **修复 CodeBuddy 缺失调用统计**：将 CodeBuddy 接入 `UsageLedger` 调用统计账本，设置页「调用统计」现已完整记录每次 CodeBuddy 请求的耗时、首字延迟、模型与 Token 用量。\n- **Token 自动续期与手动刷新**：长对话中遇到 Token 即将过期或 `401` 鉴权失效时自动刷新 Token 并重建子进程无感重试；桌面端与移动端账号卡片及批量操作栏新增「刷新 Token」按钮。\n\n### CLI 更新进度与批量导入体验升级\n- **CLI 下载与更新实时进度条**：Antigravity 与 CodeBuddy CLI 安装/更新均展示实时进度条、百分比、当前阶段、耗时与实时日志，不再盲等；Antigravity 顶部模型卡片新增常驻「更新 CLI」按钮。\n- **支持多文件上传批量导入账号**：Antigravity 与 CodeBuddy（桌面端与移动端）均支持直接选择本地一个或多个 JSON 文件批量导入账号，告别手工复制粘贴。\n- **macOS 固定签名保持系统权限**：macOS 安装包改用固定代码签名证书打包（不再绑定单次二进制哈希），从本版本完成最后一次授权后，后续每次自动更新都将保留远程屏幕录制与辅助功能授权。"
+    "en": "Fix CodeBuddy per-turn credit consumption parsing (support requestCredits and empty-currency cost.amount to avoid showing 0 credits during billing settlement lag).",
+    "zh": "修复 CodeBuddy 每轮回复积分消耗解析问题（兼容 requestCredits 与空货币字段 cost.amount，避免计费结算延迟时误显示为 0 积分）。"
   },
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-setup.exe?sha256=1a9fda3f59d2cf5c",
-      "size": 27660239,
-      "sha256": "1a9fda3f59d2cf5c5c211b4694d2d2ce19b1f8c3beb408d5bbd842dc35ae56f0",
-      "signature": "EXYabPjrvfISvLomBYVr2ByQ4RYNIm3Ono4kzcLxb0yAYXNTvvSZPvh01Xu28eC8J24SlNjUfKPOBSTbpJiIBw=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-setup.exe?sha256=96776a918f88df05",
+      "size": 27662895,
+      "sha256": "96776a918f88df051286475131db23ca59052947532da876da0416a8f9f4f2d3",
+      "signature": "r1junme5vjxf4YrUu5fn6Z3f2iNSsKWAH/fExwLv1aNvTXHTDYg4ZFGkHxpPInD8qEHfqlk6SQHwqXxpk4+vAQ=="
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-mac-arm64.zip?sha256=453cd5534fe58c9c",
-      "size": 32349447,
-      "sha256": "453cd5534fe58c9c08770cdfbc418af6937e037a2b4849f7b9570ea2ed5706a2",
-      "signature": "Edsj/MVOl+U8jpSYXEGB3ZsWEw59Wc51KEUoinXMBaczBBtZCNZrmStWhc48uDWaECLKRZYRv4MMB7E9wI+HBA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-mac-arm64.zip?sha256=b2b40eb898830727",
+      "size": 32348873,
+      "sha256": "b2b40eb898830727a0557bd6e1af7260254921c4be7491a9f7bbca2f008fb8e2",
+      "signature": "X7q/Bs/rcUHrgnUj0HyyqaaRwe1ZugebjpS+LCdBqIfO1FY1Y6gGv6uvZ9zI/MVYrpY7xbtoOA6uvlrhJga1Cg=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-mac-x64.zip?sha256=ffb046b8e3f0df15",
-      "size": 34061115,
-      "sha256": "ffb046b8e3f0df157d991369eea7cd23f662feb0aea1ff80d9972fb5cbc982a0",
-      "signature": "XrgbfZr1Rq2SjEVqoyeIope5WYhT30RFnax1enYSvmGJ9r57vsiIR1PwhClLreobxhPL48+WXOGjhWJpqpcdBQ=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-mac-x64.zip?sha256=fed1ccbb6fd74761",
+      "size": 34069398,
+      "sha256": "fed1ccbb6fd747614132932bc47d88253fc85073e65eda33778103f9e470e46e",
+      "signature": "d6uOLT/bSKlGn1+fJgPuxvF68cgeP8wQz6dVoviYbwFmWv613zndz7vHVDhV+9pYBsZjRsCqgICo1pzw1GCQCA=="
     }
   },
   "downloads": {
     "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-setup.exe?sha256=1a9fda3f59d2cf5c",
-      "size": 27660239,
-      "sha256": "1a9fda3f59d2cf5c5c211b4694d2d2ce19b1f8c3beb408d5bbd842dc35ae56f0"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-setup.exe?sha256=96776a918f88df05",
+      "size": 27662895,
+      "sha256": "96776a918f88df051286475131db23ca59052947532da876da0416a8f9f4f2d3"
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-arm64.dmg?sha256=a01ed66944b9b084",
-      "size": 22897863,
-      "sha256": "a01ed66944b9b084c72e02213b119837e4758be300f54fdf26b62e22a9c0237c"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-arm64.dmg?sha256=586633c3e4945aa0",
+      "size": 22910683,
+      "sha256": "586633c3e4945aa062a2fa41d640ebc053dc82374972416a8ddcc12d278b97e0"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.16/LangshenAgent-2.0.16-x64.dmg?sha256=8019c9aa871a86d1",
-      "size": 25595207,
-      "sha256": "8019c9aa871a86d1ed042324d6c3001c656de4e4145eff7fb9fb844dfe636611"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-x64.dmg?sha256=0faa4b8cf4146e1d",
+      "size": 25615463,
+      "sha256": "0faa4b8cf4146e1d3190d1e0ab8a3a9423999de706c729bc8f3924de27e24388"
     }
   }
 }
