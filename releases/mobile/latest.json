@@ -1,7 +1,7 @@
 {
-  "version": "1.0.44",
-  "build": 45,
-  "apk": "/mobile-v1.0.44/langshenagent-1.0.44.apk",
-  "size": 112904656,
-  "notes": "新增 CodeBuddy 账号 4 档轮询策略、回复底部显示本次任务积分消耗、Antigravity/CodeBuddy 支持多文件批量导入与手动刷新 Token"
+  "version": "1.0.45",
+  "build": 46,
+  "apk": "/mobile-v1.0.45/langshenagent-1.0.45.apk",
+  "size": 112921040,
+  "notes": "修复移动端聊天消息不显示图片的问题（支持 Markdown 本地/项目/网络/Base64 图片内联渲染与点击全屏缩放预览，生图与发图工具自动展开展示）"
 }
