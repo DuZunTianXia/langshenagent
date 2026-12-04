@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'l10n.dart';
+import '../md/markdown_image.dart';
 import '../md/md_theme.dart';
 
 import '../../chat/chat_models.dart';
@@ -69,9 +70,22 @@ class ToolCallRow extends StatelessWidget {
     _ => null,
   };
 
+  String? get _botImageUrl {
+    if (tool != 'bot_send_image' || status == ToolStatus.failed) return null;
+    final raw = input['url'];
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : null;
+  }
+
   bool get _opens =>
       _answered == null &&
-      (results.isNotEmpty || _shown != null || images.isNotEmpty);
+      (results.isNotEmpty ||
+          _shown != null ||
+          images.isNotEmpty ||
+          _botImageUrl != null);
 
   /// The questions asked and what the user answered, once they have
   /// (AskUserQuestion): shown under it as they are, not folded in what it
@@ -170,7 +184,20 @@ class ToolCallRow extends StatelessWidget {
             ),
           ),
         if (images.isNotEmpty)
-          ExpandReveal(show: expanded, child: ToolImages(images: _images)),
+          ExpandReveal(show: expanded, child: ToolImages(images: _images))
+        else if (_botImageUrl case final url?)
+          ExpandReveal(
+            show: expanded,
+            child: StepBody(
+              child: NetworkChatImage(
+                url: url,
+                fallback: Text(
+                  url,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

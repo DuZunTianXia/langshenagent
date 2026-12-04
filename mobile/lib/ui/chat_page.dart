@@ -33,6 +33,7 @@ import 'file_viewer.dart';
 import 'items/agent_step.dart';
 import 'items/image_preview.dart';
 import 'items/shimmer_text.dart';
+import 'md/markdown_image.dart';
 import 'md/md_theme.dart';
 import 'widgets.dart';
 import '../chat/interaction.dart';
@@ -878,7 +879,14 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
             ),
-          Expanded(child: _body(feed)),
+          Expanded(
+            child: MarkdownImageScope.link(
+              link: widget.link,
+              projectId: _project?.id,
+              botId: _botId,
+              child: _body(feed),
+            ),
+          ),
           if (feed != null)
             ListenableBuilder(
               listenable: feed,
@@ -1236,6 +1244,9 @@ class _ChatPageState extends State<ChatPage> {
                                     builder: (_) => AgentPage(
                                       feed: feed,
                                       agentId: agent.id!,
+                                      link: widget.link,
+                                      projectId: _project?.id,
+                                      botId: _botId,
                                     ),
                                   ),
                                 )

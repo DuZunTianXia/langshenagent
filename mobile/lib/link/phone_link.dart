@@ -1091,10 +1091,15 @@ class PhoneLink extends ChangeNotifier {
   Future<Map<String, Object?>> read(String projectId, String path) =>
       _call(LinkMethods.read, {'project': projectId, 'path': path}).then(_map);
 
-  /// A picture of the project, as a reply names it.
-  Future<Map<String, Object?>> image(String projectId, String path) =>
-      _call(LinkMethods.image, {'project': projectId, 'path': path})
-          .then(_map);
+  /// A picture of the project (or [botId]'s folder), as a reply names it.
+  Future<Map<String, Object?>> image(
+    String projectId,
+    String path, {
+    String? botId,
+  }) => _call(LinkMethods.image, {
+    if (botId != null) 'bot': botId else 'project': projectId,
+    'path': path,
+  }).then(_map);
 
   /// Any file of the machine, its bytes, for another app to open.
   Future<Map<String, Object?>> download(String projectId, String path) =>

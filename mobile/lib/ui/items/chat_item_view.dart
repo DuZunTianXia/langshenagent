@@ -302,10 +302,21 @@ bool isStep(ChatItem item) => switch (item) {
 };
 
 /// Whether a step is open unless opened or closed by hand: a thought while
-/// it streams. Tool calls stay closed (opening and closing as they start
-/// and end would flicker): a picture's shows small after its line.
+/// it streams, or a completed image-generation / bot-image step so pictures
+/// show directly without needing an extra tap.
 bool defaultExpanded(ChatItem item) => switch (item) {
   ThinkingItem(:final streaming) => streaming,
+  ToolCallItem(
+    :final kind,
+    :final tool,
+    :final status,
+    :final images,
+    :final input,
+  )
+      when status == ToolStatus.succeeded &&
+          (kind == ToolKind.image || tool == 'bot_send_image') &&
+          (images.isNotEmpty || _botImageUrl(tool, input) != null) =>
+    true,
   _ => false,
 };
 
@@ -315,6 +326,8 @@ bool defaultExpanded(ChatItem item) => switch (item) {
 bool isExpandable(ChatItem item) => switch (item) {
   ThinkingItem(:final text) => text.trimRight().isNotEmpty,
   ToolCallItem(
+    :final tool,
+    :final input,
     :final results,
     :final output,
     :final images,
@@ -323,8 +336,19 @@ bool isExpandable(ChatItem item) => switch (item) {
     results.isNotEmpty ||
         (output?.trimRight().isNotEmpty ?? false) ||
         images.isNotEmpty ||
-        imageFiles.isNotEmpty,
+        imageFiles.isNotEmpty ||
+        _botImageUrl(tool, input) != null,
   TerminalItem(:final output) => output.trimRight().isNotEmpty,
   CodeDiffItem(:final lines) => lines.isNotEmpty,
   _ => false,
 };
+
+String? _botImageUrl(String? tool, Map<String, Object?> input) {
+  if (tool != 'bot_send_image') return null;
+  final raw = input['url'];
+  if (raw is! String) return null;
+  final trimmed = raw.trim();
+  return trimmed.startsWith('http://') || trimmed.startsWith('https://')
+      ? trimmed
+      : null;
+}

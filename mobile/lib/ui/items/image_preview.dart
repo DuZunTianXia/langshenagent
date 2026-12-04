@@ -8,20 +8,45 @@ import 'l10n.dart';
 /// Shows [image] whole over everything, a tap or the back button closing
 /// it: the phone's [showImageGallery], one picture and no menu.
 void showImagePreview(BuildContext context, ImageAttachment image) {
+  _showPreview(context, Image.memory(image.bytes, fit: BoxFit.contain));
+}
+
+/// Shows a remote image at [url] whole over everything, pinch-to-zoom enabled.
+void showNetworkImagePreview(BuildContext context, String url) {
+  _showPreview(
+    context,
+    Image.network(
+      url,
+      fit: BoxFit.contain,
+      loadingBuilder: (_, child, progress) => progress == null
+          ? child
+          : const Center(
+              child: CircularProgressIndicator(color: Colors.white70),
+            ),
+      errorBuilder: (_, _, _) => const Icon(
+        Icons.broken_image_outlined,
+        color: Colors.white54,
+        size: 40,
+      ),
+    ),
+  );
+}
+
+void _showPreview(BuildContext context, Widget child) {
   Navigator.of(context, rootNavigator: true).push(
     PageRouteBuilder<void>(
       opaque: false,
       barrierColor: Colors.black87,
       barrierDismissible: true,
-      pageBuilder: (context, _, _) => _ImagePreviewPage(image: image),
+      pageBuilder: (context, _, _) => _ImagePreviewPage(child: child),
     ),
   );
 }
 
 class _ImagePreviewPage extends StatelessWidget {
-  const _ImagePreviewPage({required this.image});
+  const _ImagePreviewPage({required this.child});
 
-  final ImageAttachment image;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
@@ -32,10 +57,7 @@ class _ImagePreviewPage extends StatelessWidget {
         body: Stack(
           children: [
             Center(
-              child: InteractiveViewer(
-                maxScale: 8,
-                child: Image.memory(image.bytes, fit: BoxFit.contain),
-              ),
+              child: InteractiveViewer(maxScale: 8, child: child),
             ),
             Positioned(
               top: MediaQuery.paddingOf(context).top + 8,

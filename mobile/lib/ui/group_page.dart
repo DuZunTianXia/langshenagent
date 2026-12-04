@@ -13,6 +13,7 @@ import '../link/phone_link.dart';
 import '../phone_platform.dart';
 import 'items/image_preview.dart';
 import 'link_status.dart';
+import 'md/markdown_image.dart';
 import 'md/md_theme.dart';
 import 'remote_screen_page.dart';
 import 'widgets.dart';
@@ -531,7 +532,11 @@ class _GroupPageState extends State<GroupPage> {
                   style: TextStyle(
                     color: mine ? AppColors.onUserBubble : AppColors.text,
                   ),
-                  child: ChatMarkdown(text: message.text),
+                  child: MarkdownImageScope.link(
+                    link: widget.link,
+                    botId: mine ? null : message.from,
+                    child: ChatMarkdown(text: message.text),
+                  ),
                 ),
               if (message.images.isNotEmpty)
                 Padding(

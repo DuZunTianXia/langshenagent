@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'inline_code.dart';
 import 'markdown_cjk.dart';
+import 'markdown_image.dart';
 import 'markdown_math.dart';
 import 'markdown_tags.dart';
 import 'md_theme.dart';
@@ -96,14 +97,15 @@ class _MarkdownViewState extends State<MarkdownView> {
 
   @override
   Widget build(BuildContext context) {
-    final from = (widget.data, widget.style, MdTheme.dark);
+    final imageScopeKey = MarkdownImageScope.maybeOf(context)?.scopeKey;
+    final from = (widget.data, widget.style, MdTheme.dark, imageScopeKey);
     if (_built case final built? when from == _builtFrom) return built;
     _builtFrom = from;
-    return _built = _build(context);
+    return _built = _build(context, imageScopeKey);
   }
 
-  Widget _build(BuildContext context) {
-    final from = (widget.style, MdTheme.dark);
+  Widget _build(BuildContext context, Object? imageScopeKey) {
+    final from = (widget.style, MdTheme.dark, imageScopeKey);
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
     final old = _segments;
@@ -161,7 +163,11 @@ class _MarkdownViewState extends State<MarkdownView> {
       nodes: nodes,
       style: style ?? baseStyle,
       options: MarkdownOptions(
-        image: (src, alt, title, {width, height}) => _imageLink(src, alt),
+        image: (src, alt, title, {width, height}) => MarkdownImage(
+          src: src,
+          alt: alt,
+          fallback: _imageLink(src, alt),
+        ),
       ),
     );
   }

@@ -54,6 +54,9 @@ class _ChatItemViewState extends State<ChatItemView> {
     // only a different kind in the slot is a different step to fold back.
     if (widget.item.runtimeType != oldWidget.item.runtimeType) {
       _expanded = items.defaultExpanded(widget.item);
+    } else if (!items.defaultExpanded(oldWidget.item) &&
+        items.defaultExpanded(widget.item)) {
+      _expanded = true;
     }
   }
 
