@@ -804,6 +804,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// come; [_wordsWaiting] when words came meanwhile, to show at its end.
   Timer? _wordsCooldown;
   bool _wordsWaiting = false;
+  AppLifecycleListener? _lifecycle;
 
   /// The feed's items, as last seen: a change that keeps their number
   /// (and the status row as it was) only streams words.
@@ -840,6 +841,18 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (!mounted || !_wordsWaiting) return;
     _wordsWaiting = false;
     _showWords();
+  }
+
+  void _handleAppResumed() {
+    if (!mounted) return;
+    _wordsCooldown?.cancel();
+    _wordsCooldown = null;
+    _wordsWaiting = false;
+    _wasLive = _feed.isStreaming;
+    _itemCountSeen = _feed.itemCount;
+    _refold();
+    _syncUsageSession();
+    _showNow();
   }
 
   double _editorHeight = 0;
@@ -1012,6 +1025,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     ChatMinimap.side.addListener(_handleStyleChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
     UsagePrices.current.addListener(_handleUsagePricesChanged);
+    _lifecycle = AppLifecycleListener(onResume: _handleAppResumed);
     // Its size, for a slow frame's line in the event log.
     FrameWatch.notes[this] = _frameNote;
     _wasLive = _feed.isStreaming;
@@ -1211,6 +1225,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _noteLeft(_feed);
     _steady.dispose();
     _wordsCooldown?.cancel();
+    _lifecycle?.dispose();
     _feed.removeListener(_handleSessionChanged);
     _find
       ..removeListener(_findChanged)
@@ -2763,7 +2778,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _jumpToBottom();
       _toReplyStart = true;
     }
-    if (ended) _toReplyStart = false;
+    if (ended) {
+      _toReplyStart = false;
+      _wordsCooldown?.cancel();
+      _wordsCooldown = null;
+      _wordsWaiting = false;
+    }
     final wordsOnly =
         _feed.isStreaming &&
         !startedStreaming &&

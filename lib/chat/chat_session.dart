@@ -10,6 +10,7 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
+import '../platform/event_log.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
@@ -227,6 +228,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
+      if (event is TurnEnded) {
+        final last = _last;
+        final lastDesc = switch (last) {
+          AssistantTextItem(:final raw, :final text) =>
+            'Assistant(raw=${raw.length},text=${text.length})',
+          null => 'none',
+          _ => last.runtimeType.toString(),
+        };
+        appEvent(
+          'turn',
+          'ended session=${sessionId ?? '-'} turn=${event.turnId} '
+          'items=${_transcript.length} streaming=$isStreaming '
+          'last=$lastDesc workedMs=${event.worked?.inMilliseconds} '
+          'credits=${event.usage?.credits}',
+        );
+      }
       notifyListeners();
     }
   }

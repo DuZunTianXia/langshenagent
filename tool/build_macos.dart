@@ -420,7 +420,28 @@ class _Signing {
     this.notary, {
     this.selfSigned = false,
     this.label,
+    this.keychain,
   });
+
+  /// Dedicated build-only keychain (if created by the release setup) whose
+  /// private key has `apple-tool:,apple:,codesign:` partition-list access so
+  /// `codesign` never prompts for Keychain approval during builds.
+  static String? _unlockDedicatedKeychain() {
+    final home = Platform.environment['HOME'];
+    if (home == null || home.isEmpty) return null;
+    final kc = File('$home/.langshenagent-release/signing.keychain-db');
+    final passFile = File('$home/.langshenagent-release/signing.keychain.pass');
+    if (!kc.existsSync() || !passFile.existsSync()) return null;
+    final pass = passFile.readAsStringSync().trim();
+    if (pass.isEmpty) return null;
+    final res = Process.runSync('security', [
+      'unlock-keychain',
+      '-p',
+      pass,
+      kc.path,
+    ]);
+    return res.exitCode == 0 ? kc.path : null;
+  }
 
   /// Resolves the signing identity from `$LANGSHENAGENT_MACOS_SIGN_IDENTITY`,
   /// or automatically uses a valid `LangshenAgent Self-Signed` certificate in
@@ -435,8 +456,13 @@ class _Signing {
 
     if (explicit == '-') return null;
 
+    final dedicatedKeychain = _unlockDedicatedKeychain();
+
     if (explicit.isEmpty) {
-      final found = _findLocalIdentity(_defaultSelfSignedName);
+      final found = _findLocalIdentity(
+        _defaultSelfSignedName,
+        keychain: dedicatedKeychain,
+      );
       if (found == null) return null;
       return _Signing(
         root,
@@ -444,10 +470,11 @@ class _Signing {
         null,
         selfSigned: true,
         label: found.name,
+        keychain: found.keychain,
       );
     }
 
-    final matched = _findLocalIdentity(explicit);
+    final matched = _findLocalIdentity(explicit, keychain: dedicatedKeychain);
     final resolvedName = matched?.name ?? explicit;
     final isSelfSigned = !_isAppleCertificate(resolvedName);
     if (key.isEmpty) {
@@ -457,6 +484,7 @@ class _Signing {
         null,
         selfSigned: isSelfSigned,
         label: matched?.name,
+        keychain: matched?.keychain,
       );
     }
     if (isSelfSigned) {
@@ -477,6 +505,7 @@ class _Signing {
       explicit,
       (key: key, keyId: keyId, issuer: issuer),
       label: matched?.name,
+      keychain: matched?.keychain,
     );
   }
 
@@ -486,26 +515,38 @@ class _Signing {
       name.startsWith('Apple Distribution:') ||
       name.startsWith('Mac Developer:');
 
-  static ({String sha1, String name})? _findLocalIdentity(String query) {
-    final result = Process.runSync('security', [
-      'find-identity',
-      '-v',
-      '-p',
-      'codesigning',
-    ]);
-    if (result.exitCode != 0) return null;
-    final pattern = RegExp(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"');
-    final needle = query.toLowerCase();
-    for (final line in '${result.stdout}'.split('\n')) {
-      final m = pattern.firstMatch(line);
-      if (m == null) continue;
-      final sha1 = m.group(1)!.toUpperCase();
-      final name = m.group(2)!;
-      if (sha1.toLowerCase() == needle || name.toLowerCase() == needle) {
-        return (sha1: sha1, name: name);
+  static ({String sha1, String name, String? keychain})? _findLocalIdentity(
+    String query, {
+    String? keychain,
+  }) {
+    ({String sha1, String name, String? keychain})? search(String? kc) {
+      final result = Process.runSync('security', [
+        'find-identity',
+        '-v',
+        '-p',
+        'codesigning',
+        ?kc,
+      ]);
+      if (result.exitCode != 0) return null;
+      final pattern = RegExp(r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"');
+      final needle = query.toLowerCase();
+      for (final line in '${result.stdout}'.split('\n')) {
+        final m = pattern.firstMatch(line);
+        if (m == null) continue;
+        final sha1 = m.group(1)!.toUpperCase();
+        final name = m.group(2)!;
+        if (sha1.toLowerCase() == needle || name.toLowerCase() == needle) {
+          return (sha1: sha1, name: name, keychain: kc);
+        }
       }
+      return null;
     }
-    return null;
+
+    if (keychain != null) {
+      final hit = search(keychain);
+      if (hit != null) return hit;
+    }
+    return search(null);
   }
 
   final Directory root;
@@ -514,6 +555,7 @@ class _Signing {
   final String identity;
   final bool selfSigned;
   final String? label;
+  final String? keychain;
 
   bool get adHoc => identity == '-';
   bool get hardenedRuntime => !adHoc && !selfSigned;
@@ -570,6 +612,7 @@ class _Signing {
     '--force',
     if (hardenedRuntime) ...['--options', 'runtime', '--timestamp'],
     if (selfSigned) '--timestamp=none',
+    if (keychain != null) ...['--keychain', keychain!],
     if (entitlements != null) ...['--entitlements', entitlements],
     '--sign',
     identity,
