@@ -1,45 +1,45 @@
 {
-  "version": "2.0.17+50",
-  "pubDate": "2026-12-03T18:52:02.165804Z",
+  "version": "2.0.18+51",
+  "pubDate": "2026-12-12T12:53:02.485464Z",
   "notes": {
-    "en": "Fix CodeBuddy per-turn credit consumption parsing (support requestCredits and empty-currency cost.amount to avoid showing 0 credits during billing settlement lag).",
-    "zh": "修复 CodeBuddy 每轮回复积分消耗解析问题（兼容 requestCredits 与空货币字段 cost.amount，避免计费结算延迟时误显示为 0 积分）。"
+    "en": "Fix chat history refresh when resuming from background so completed replies and fold summaries always sync cleanly, and add lightweight turn-end diagnostics.",
+    "zh": "修复窗口从后台切回前台时聊天回复/折叠行未同步刷新导致看似截断的问题，并补充回合结束诊断日志。"
   },
   "platforms": {
     "windows-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-setup.exe?sha256=96776a918f88df05",
-      "size": 27662895,
-      "sha256": "96776a918f88df051286475131db23ca59052947532da876da0416a8f9f4f2d3",
-      "signature": "r1junme5vjxf4YrUu5fn6Z3f2iNSsKWAH/fExwLv1aNvTXHTDYg4ZFGkHxpPInD8qEHfqlk6SQHwqXxpk4+vAQ=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-setup.exe?sha256=3bca1b44afc8a95a",
+      "size": 27656066,
+      "sha256": "3bca1b44afc8a95ac4e0ac745ff182f35900eacf23744c20f5f5559087ca083b",
+      "signature": "UFpra0cMD1L0q4+i1BZKTiHtrLVjn0/jT/D1XugJM1mxg9F86/cEuaDr/O07BjwNRSK45u26y9gd2vrDzLdkBA=="
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-mac-arm64.zip?sha256=b2b40eb898830727",
-      "size": 32348873,
-      "sha256": "b2b40eb898830727a0557bd6e1af7260254921c4be7491a9f7bbca2f008fb8e2",
-      "signature": "X7q/Bs/rcUHrgnUj0HyyqaaRwe1ZugebjpS+LCdBqIfO1FY1Y6gGv6uvZ9zI/MVYrpY7xbtoOA6uvlrhJga1Cg=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-mac-arm64.zip?sha256=833e9532e432bfa9",
+      "size": 32360595,
+      "sha256": "833e9532e432bfa9b69f94bc0a2e2245f8a92aed9e101ca5cd4f4ecfc0b7bdfa",
+      "signature": "zfn3vWCe7jooNFIGhMfOt8QfI6NGmYhU/cui1gV18VhPdG3QmYuc8HjSd8GyQfHEYZYwfoMPNzQ6ughTvh3lDQ=="
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-mac-x64.zip?sha256=fed1ccbb6fd74761",
-      "size": 34069398,
-      "sha256": "fed1ccbb6fd747614132932bc47d88253fc85073e65eda33778103f9e470e46e",
-      "signature": "d6uOLT/bSKlGn1+fJgPuxvF68cgeP8wQz6dVoviYbwFmWv613zndz7vHVDhV+9pYBsZjRsCqgICo1pzw1GCQCA=="
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-mac-x64.zip?sha256=4932971c4f0b50f8",
+      "size": 34064673,
+      "sha256": "4932971c4f0b50f846501a4803fab09cddd9a82661b21ffbdd66d3cf2385499f",
+      "signature": "UbUpxgcIubwZdB3wcoIYDljiF1CDfDiprZZsyUKysIHmXJVLetUj7JBxOXsW95PkBJp7OrpX9gwp8N0vKvkLCQ=="
     }
   },
   "downloads": {
     "windows": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-setup.exe?sha256=96776a918f88df05",
-      "size": 27662895,
-      "sha256": "96776a918f88df051286475131db23ca59052947532da876da0416a8f9f4f2d3"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-setup.exe?sha256=3bca1b44afc8a95a",
+      "size": 27656066,
+      "sha256": "3bca1b44afc8a95ac4e0ac745ff182f35900eacf23744c20f5f5559087ca083b"
     },
     "macos-arm64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-arm64.dmg?sha256=586633c3e4945aa0",
-      "size": 22910683,
-      "sha256": "586633c3e4945aa062a2fa41d640ebc053dc82374972416a8ddcc12d278b97e0"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-arm64.dmg?sha256=b5cd5752012e65fc",
+      "size": 22919003,
+      "sha256": "b5cd5752012e65fc112085d6364b55fdc20209840545ca8c4a4107f94d63af43"
     },
     "macos-x64": {
-      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.17/LangshenAgent-2.0.17-x64.dmg?sha256=0faa4b8cf4146e1d",
-      "size": 25615463,
-      "sha256": "0faa4b8cf4146e1d3190d1e0ab8a3a9423999de706c729bc8f3924de27e24388"
+      "url": "https://github.com/DuZunTianXia/langshenagent/releases/download/v2.0.18/LangshenAgent-2.0.18-x64.dmg?sha256=f44662cc888852ee",
+      "size": 25608459,
+      "sha256": "f44662cc888852ee161fb7ca8f163d2ff686b79de83fbfb4580789045b6e44c9"
     }
   }
 }
