@@ -85,18 +85,28 @@ class CodeBuddyIpv6Proxy {
         return;
       }
 
+      Socket? connected;
       final addr = await _resolveIpv6Target(target.host);
-      if (addr == null) {
-        await _writeAndClose(client, 'HTTP/1.1 502 Bad Gateway\r\n\r\n');
-        return;
+      if (addr != null) {
+        try {
+          connected = await Socket.connect(
+            addr,
+            target.port,
+            sourceAddress: sourceAddress,
+            timeout: const Duration(seconds: 8),
+          );
+        } on Object {
+          // Fall back to default dual-stack/IPv4 route below.
+        }
       }
-
-      upstream = await Socket.connect(
-        addr,
+      // Target host has no IPv6 (AAAA) record or IPv6 outbound failed:
+      // seamlessly fall back to a normal direct connection instead of 502.
+      connected ??= await Socket.connect(
+        target.host,
         target.port,
-        sourceAddress: sourceAddress,
         timeout: const Duration(seconds: 15),
       );
+      upstream = connected;
 
       client.add(ascii.encode('HTTP/1.1 200 Connection Established\r\n\r\n'));
       final extraStart = headerEnd + 4;

@@ -1138,8 +1138,24 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
     );
   }
 
-  /// Removes temporary IPv6 aliases previously added by [autoAssignLocalIpv6].
+  /// Clears all account IPv6 bindings and the saved prefix, shutting down
+  /// all local IPv6 CONNECT relay sockets.
+  void clearAllIpv6() {
+    _ipv6Prefix = null;
+    for (var i = 0; i < _accounts.length; i++) {
+      if (_accounts[i].ipv6 != null) {
+        _accounts[i] = _accounts[i].copyWith(clearIpv6: true);
+      }
+    }
+    unawaited(ipv6_proxy.closeAllIpv6Proxies());
+    _save();
+    notifyListeners();
+  }
+
+  /// Removes temporary IPv6 aliases previously added by [autoAssignLocalIpv6]
+  /// and clears all per-account IPv6 bindings so requests go direct again.
   Future<({int removed, String? error})> cleanupLocalIpv6Aliases() async {
+    clearAllIpv6();
     final res = await ipv6_proxy.cleanupExpandedIpv6();
     return (removed: res.removed, error: res.error);
   }

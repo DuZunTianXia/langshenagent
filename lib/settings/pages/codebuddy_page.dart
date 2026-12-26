@@ -537,9 +537,13 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     final res = await _store.cleanupLocalIpv6Aliases();
     if (!mounted) return;
     if (res.error != null) {
-      _toast(res.error!);
+      _toast('已关闭并清除账号 IPv6 绑定（清理系统临时地址失败：${res.error}）');
     } else {
-      _toast('已清理 ${res.removed} 个临时 IPv6 地址');
+      _toast(
+        res.removed > 0
+            ? '已关闭 IPv6 绑定并清理 ${res.removed} 个临时地址，已恢复默认直连'
+            : '已关闭并清除所有账号的 IPv6 绑定，已恢复默认直连',
+      );
     }
   }
 
@@ -1367,8 +1371,8 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
         SettingsRow(
           label: 'IPv6 多出口自动分配',
           description: _store.ipv6Prefix != null
-              ? '已自动检测前缀 ${_store.ipv6Prefix}（无需手动填写，账号不足时自动临时扩容同前缀 IPv6）'
-              : '自动探测本机公网 IPv6 /64 前缀并为各账号分配独立出口，无需手动填写网段',
+              ? '已启用前缀 ${_store.ipv6Prefix}（目标站点无 IPv6 时自动回退 IPv4，点击右侧可关闭）'
+              : '未启用（若目标站点如 wb.tencentbuddy.com 仅支持 IPv4，会自动回退默认直连）',
           trailing: Wrap(
             spacing: 6,
             children: [
@@ -1378,7 +1382,7 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                 onPressed: () => unawaited(_autoAssignIpv6()),
               ),
               IdeButton(
-                label: '清理临时 IPv6',
+                label: '关闭并清理 IPv6',
                 secondary: true,
                 onPressed: () => unawaited(_cleanupIpv6()),
               ),
