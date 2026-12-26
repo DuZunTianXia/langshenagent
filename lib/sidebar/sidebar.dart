@@ -148,7 +148,7 @@ class _Spot {
 /// (shown on asking), or that all are and can be fewer again.
 typedef _Rows = ({List<AgentThread> threads, int more, bool less});
 
-enum _ListRowKind { header, thread, more, pinZone }
+enum _ListRowKind { header, thread, more, asideMore, pinZone }
 
 /// Visible row data, independent of whether the list built its widget.
 class _ListRow {
@@ -159,6 +159,7 @@ class _ListRow {
     this.extent, {
     this.thread,
     this.more,
+    this.asideHidden = 0,
     this.aside = false,
   });
 
@@ -168,6 +169,7 @@ class _ListRow {
   final double extent;
   final AgentThread? thread;
   final _Rows? more;
+  final int asideHidden;
 
   /// Whether [thread] is an aside, under the one it was asked beside.
   final bool aside;
@@ -378,6 +380,8 @@ class _SidebarState extends State<Sidebar>
 
   /// The asides listed under each conversation, as [_groups] took them out
   /// of the groups.
+  static const int _asideShowLimit = 8;
+  final Set<AgentThread> _asidesExpandedAll = {};
   Map<AgentThread, List<AgentThread>> _asides = const {};
   List<double> _rowOffsets = const [0];
   Map<Key, int> _rowIndices = const {};
@@ -516,14 +520,31 @@ class _SidebarState extends State<Sidebar>
       ],
   ];
 
-  /// The asides listed under [thread]: folded, none but the one shown.
+  /// The asides listed under [thread]: folded, none but the one shown;
+  /// expanded with many children, the newest [_asideShowLimit] plus any
+  /// active/non-idle child until the user expands all.
   List<AgentThread> _asidesListed(AgentThread thread) {
     final asides = _asides[thread] ?? const <AgentThread>[];
-    if (!_workspace.asidesFolded(thread)) return asides;
-    return [
-      for (final aside in asides)
-        if (identical(aside, _current)) aside,
-    ];
+    if (_workspace.asidesFolded(thread)) {
+      return [
+        for (final aside in asides)
+          if (identical(aside, _current)) aside,
+      ];
+    }
+    if (_asidesExpandedAll.contains(thread) ||
+        asides.length <= _asideShowLimit) {
+      return asides;
+    }
+    final result = <AgentThread>[];
+    for (var i = 0; i < asides.length; i++) {
+      final aside = asides[i];
+      if (i < _asideShowLimit ||
+          identical(aside, _current) ||
+          aside.shownStatus != ThreadStatus.idle) {
+        result.add(aside);
+      }
+    }
+    return result;
   }
 
   /// Whether [group] folds: not the only project's, which is all there is.
@@ -967,12 +988,12 @@ class _SidebarState extends State<Sidebar>
       for (final MapEntry(key: parent, value: asides)
           in _workspace.asidesByParent.entries)
         if (listed.contains(parent))
-          parent: [
+          parent: ([
             for (final aside in asides)
               if (_workspace.listsInSidebar(aside) &&
                   aside.archived == parent.archived)
                 aside,
-          ],
+          ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt))),
     }..removeWhere((_, asides) => asides.isEmpty);
     final nested = {for (final asides in _asides.values) ...asides};
     threads.removeWhere(nested.contains);
@@ -1909,7 +1930,9 @@ class _SidebarState extends State<Sidebar>
             thread: thread,
           ),
         );
-        for (final aside in _asidesListed(thread)) {
+        final allAsides = _asides[thread] ?? const <AgentThread>[];
+        final shownAsides = _asidesListed(thread);
+        for (final aside in shownAsides) {
           rows.add(
             _ListRow(
               _ListRowKind.thread,
@@ -1917,6 +1940,21 @@ class _SidebarState extends State<Sidebar>
               ObjectKey(aside),
               _rowHeight,
               thread: aside,
+              aside: true,
+            ),
+          );
+        }
+        if (!_workspace.asidesFolded(thread) &&
+            allAsides.length > _asideShowLimit) {
+          final hidden = allAsides.length - shownAsides.length;
+          rows.add(
+            _ListRow(
+              _ListRowKind.asideMore,
+              group,
+              ValueKey('${ObjectKey(thread)}.asideMore'),
+              24,
+              thread: thread,
+              asideHidden: hidden,
               aside: true,
             ),
           );
@@ -2056,6 +2094,24 @@ class _SidebarState extends State<Sidebar>
                                 ? context.l10n.sidebarShowLess
                                 : context.l10n.sidebarShowMore(row.more!.more),
                             onTap: () => _workspace.toggleExpanded(row.group.id),
+                          ),
+                          _ListRowKind.asideMore => Padding(
+                            padding: const EdgeInsets.only(left: 16),
+                            child: _MoreRow(
+                              label: row.asideHidden > 0
+                                  ? '展开其余 ${row.asideHidden} 个子会话'
+                                  : '收起为最近 $_asideShowLimit 个',
+                              onTap: () {
+                                final parent = row.thread;
+                                if (parent == null) return;
+                                setState(() {
+                                  if (!_asidesExpandedAll.remove(parent)) {
+                                    _asidesExpandedAll.add(parent);
+                                  }
+                                  _rowsDirty = true;
+                                });
+                              },
+                            ),
                           ),
                         };
                         final spot = _spot;
@@ -2623,6 +2679,7 @@ class _SidebarState extends State<Sidebar>
     final group = row.group;
     if (!_takes(group, threads) ||
         row.kind == _ListRowKind.more ||
+        row.kind == _ListRowKind.asideMore ||
         row.aside) {
       return null;
     }

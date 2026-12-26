@@ -1896,6 +1896,9 @@ groupSessionsByParent(List<SessionSummary> sessions) {
       roots.add(session);
     }
   }
+  for (final children in childrenByParent.values) {
+    children.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }
   return (roots: roots, childrenByParent: childrenByParent);
 }
 
