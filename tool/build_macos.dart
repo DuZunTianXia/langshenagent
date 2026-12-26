@@ -440,7 +440,29 @@ class _Signing {
       pass,
       kc.path,
     ]);
-    return res.exitCode == 0 ? kc.path : null;
+    if (res.exitCode != 0) return null;
+    // Keep the dedicated build keychain unlocked, grant codesign access, and
+    // place it ahead of login.keychain-db so macOS Security.framework picks
+    // this unlocked copy instead of prompting on a duplicate cert in login.
+    Process.runSync('security', ['set-keychain-settings', '-lut', '21600', kc.path]);
+    Process.runSync('security', [
+      'set-key-partition-list',
+      '-S',
+      'apple-tool:,apple:,codesign:',
+      '-s',
+      '-k',
+      pass,
+      kc.path,
+    ]);
+    final listRes = Process.runSync('security', ['list-keychains', '-d', 'user']);
+    final others = <String>[
+      for (final line in '${listRes.stdout}'.split('\n'))
+        if (line.trim().replaceAll('"', '') case final p
+            when p.isNotEmpty && p != kc.path)
+          p,
+    ];
+    Process.runSync('security', ['list-keychains', '-d', 'user', '-s', kc.path, ...others]);
+    return kc.path;
   }
 
   /// Resolves the signing identity from `$LANGSHENAGENT_MACOS_SIGN_IDENTITY`,
