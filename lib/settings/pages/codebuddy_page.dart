@@ -56,7 +56,6 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
   bool _sortDesc = true;
   bool _gridView = true;
   bool _privacyMode = false;
-  bool _showSettingsPanel = false;
   bool _refreshingAll = false;
   bool _checkingInAll = false;
   bool _probingModels = false;
@@ -521,6 +520,29 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     }
   }
 
+  Future<void> _autoAssignIpv6() async {
+    final res = await _store.autoAssignLocalIpv6(autoExpand: true);
+    if (!mounted) return;
+    if (res.assigned > 0) {
+      final suffix = res.error != null ? '（部分自动扩容失败：${res.error}）' : '';
+      _toast(
+        '检测到 ${res.available} 个公网 IPv6（${res.prefix64 ?? '-'}），已为 ${res.assigned} 个账号自动分配$suffix',
+      );
+    } else {
+      _toast(res.error ?? '当前设备未检测到可用公网 IPv6');
+    }
+  }
+
+  Future<void> _cleanupIpv6() async {
+    final res = await _store.cleanupLocalIpv6Aliases();
+    if (!mounted) return;
+    if (res.error != null) {
+      _toast(res.error!);
+    } else {
+      _toast('已清理 ${res.removed} 个临时 IPv6 地址');
+    }
+  }
+
   Future<bool> _confirmDelete({
     required String title,
     required String message,
@@ -676,13 +698,7 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                 const SizedBox(height: 12),
               ],
 
-              // 4. Collapsible CLI / Proxy / Isolation panel
-              if (_showSettingsPanel) ...[
-                _settingsPanel(),
-                const SizedBox(height: 12),
-              ],
-
-              // 5. Selection + Group filter bar
+              // 4. Selection + Group filter bar
               _selectionStrip(visible, allSelected, allTags),
               const SizedBox(height: 14),
 
@@ -866,10 +882,9 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
           _iconToggle(
             icon: Codicons.settingsGear,
             tooltip: 'CLI 与独立代理/隔离配置',
-            active: _showSettingsPanel,
+            active: false,
             accent: accent,
-            onTap: () =>
-                setState(() => _showSettingsPanel = !_showSettingsPanel),
+            onTap: () => unawaited(_showSettingsDialog()),
           ),
         ],
       ),
@@ -928,6 +943,12 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                 ),
               ),
               IdeButton(
+                label: '模型配置',
+                icon: Codicons.symbolMisc,
+                secondary: true,
+                onPressed: () => unawaited(_showModelsDialog()),
+              ),
+              IdeButton(
                 label: '刷新模型',
                 icon: Codicons.refresh,
                 secondary: true,
@@ -949,36 +970,6 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                     ? null
                     : () => unawaited(_installCli()),
               ),
-              if (provider != null && models.isNotEmpty) ...[
-                IdeButton(
-                  label: '全选',
-                  secondary: true,
-                  onPressed: () => unawaited(
-                    widget.providers.save(
-                      provider.copyWith(
-                        models: [
-                          for (final m in provider.models)
-                            m.copyWith(enabled: true),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                IdeButton(
-                  label: '全不选',
-                  secondary: true,
-                  onPressed: () => unawaited(
-                    widget.providers.save(
-                      provider.copyWith(
-                        models: [
-                          for (final m in provider.models)
-                            m.copyWith(enabled: false),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
               IdeButton(
                 label: '添加模型',
                 icon: Codicons.add,
@@ -1001,34 +992,314 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
                   ? null
                   : DateTime.now().difference(_cliInstallStartedAt!),
             ),
-          if (provider != null && models.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final model in models)
-                  AccountModelChip(
-                    model: model,
-                    onToggle: (value) => unawaited(
-                      widget.providers.save(
-                        provider.withModel(model.copyWith(enabled: value)),
+        ],
+      ),
+    );
+  }
+
+  ({String label, bool isFree})? _modelMultiplierInfo(ProviderModel model) {
+    final entry = _store.models
+        .where((m) => m.id == model.id)
+        .firstOrNull;
+    final desc = entry?.description.trim() ?? '';
+    if (desc.isEmpty) return null;
+    final match = RegExp(r'x\s*(\d+(?:\.\d+)?)', caseSensitive: false)
+        .firstMatch(desc);
+    if (match == null) return null;
+    final raw = match.group(1)!;
+    final numVal = double.tryParse(raw);
+    if (numVal == null) return null;
+    if (numVal == 0) return (label: '0x 免费', isFree: true);
+    final formatted = numVal == numVal.truncateToDouble()
+        ? numVal.toInt().toString()
+        : numVal.toString();
+    return (label: '${formatted}x', isFree: false);
+  }
+
+  Future<void> _showSettingsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _CodeBuddyModalDialog(
+        title: 'CodeBuddy 设置（CLI / 代理 / IPv6 / 轮询）',
+        width: 640,
+        body: ListenableBuilder(
+          listenable: _store,
+          builder: (_, _) => _settingsPanel(),
+        ),
+        actions: [
+          IdeButton(
+            label: '关闭',
+            secondary: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showModelsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _CodeBuddyModalDialog(
+        title: 'CodeBuddy 模型配置',
+        width: 680,
+        body: ListenableBuilder(
+          listenable: Listenable.merge([widget.providers, _store]),
+          builder: (_, _) {
+            final provider = _provider;
+            final models = provider?.sortedModels ?? const <ProviderModel>[];
+            final enabledCount = provider?.enabledModels.length ?? 0;
+            final accent = themeColors['focusBorder'];
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 500),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '已启用 $enabledCount / ${models.length}',
+                        style: SettingsText.description.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      IdeButton(
+                        label: '刷新模型',
+                        icon: Codicons.refresh,
+                        secondary: true,
+                        spinning: _probingModels,
+                        onPressed: _probingModels || _installingCli
+                            ? null
+                            : () => unawaited(_probeModels()),
+                      ),
+                      if (provider != null && models.isNotEmpty) ...[
+                        IdeButton(
+                          label: '全选',
+                          secondary: true,
+                          onPressed: () => unawaited(
+                            widget.providers.save(
+                              provider.copyWith(
+                                models: [
+                                  for (final m in provider.models)
+                                    m.copyWith(enabled: true),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        IdeButton(
+                          label: '全不选',
+                          secondary: true,
+                          onPressed: () => unawaited(
+                            widget.providers.save(
+                              provider.copyWith(
+                                models: [
+                                  for (final m in provider.models)
+                                    m.copyWith(enabled: false),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      IdeButton(
+                        label: '添加模型',
+                        icon: Codicons.add,
+                        secondary: true,
+                        onPressed: () async {
+                          final p = await _ensureProvider();
+                          if (mounted) await _editModel(p, null);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (provider == null || models.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Text(
+                          '暂无模型，请点击“刷新模型”从 CodeBuddy CLI 拉取。',
+                          style: SettingsText.description,
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: models.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (_, index) {
+                          final model = models[index];
+                          final enabled = model.enabled;
+                          final mult = _modelMultiplierInfo(model);
+                          final metaParts = <String>[
+                            if (model.displayName != model.id) model.id,
+                            if (model.contextWindow case final tokens?)
+                              formatTokens(tokens)
+                            else if (model.contexts case final list?
+                                when list.isNotEmpty)
+                              formatTokens(model.initialContext),
+                            if (model.efforts case final efforts?)
+                              efforts.isEmpty ? '无思考' : '思考${efforts.length}档',
+                            if (!model.images) '纯文本',
+                          ];
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: enabled
+                                  ? accent.withValues(alpha: 0.10)
+                                  : AppColors.code,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: enabled
+                                    ? accent.withValues(alpha: 0.40)
+                                    : SettingsColors.stroke,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: Checkbox(
+                                    value: enabled,
+                                    onChanged: (v) => unawaited(
+                                      widget.providers.save(
+                                        provider.withModel(
+                                          model.copyWith(enabled: v ?? false),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () => unawaited(
+                                      widget.providers.save(
+                                        provider.withModel(
+                                          model.copyWith(enabled: !enabled),
+                                        ),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          model.displayName,
+                                          style: SettingsText.label.copyWith(
+                                            fontWeight: enabled
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                          ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        if (metaParts.isNotEmpty)
+                                          Text(
+                                            metaParts.join(' · '),
+                                            style: SettingsText.description
+                                                .copyWith(
+                                                  fontSize: 11,
+                                                  color: SettingsColors
+                                                      .textTertiary,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (mult != null) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: (mult.isFree
+                                              ? AppColors.added
+                                              : accent)
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: (mult.isFree
+                                                ? AppColors.added
+                                                : accent)
+                                            .withValues(alpha: 0.45),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      mult.label,
+                                      style: SettingsText.description.copyWith(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: mult.isFree
+                                            ? AppColors.added
+                                            : accent,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  icon: const Icon(Codicons.edit, size: 14),
+                                  tooltip: '编辑模型',
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () =>
+                                      unawaited(_editModel(provider, model)),
+                                ),
+                                if (model.custom)
+                                  IconButton(
+                                    icon: const Icon(Codicons.trash, size: 14),
+                                    tooltip: '删除自定义模型',
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () => unawaited(
+                                      _deleteCustomModel(provider, model),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ),
-                    onEdit: () => unawaited(_editModel(provider, model)),
-                    onDelete: model.custom
-                        ? () => unawaited(_deleteCustomModel(provider, model))
-                        : null,
-                  ),
-              ],
-            ),
-          ] else ...[
-            const SizedBox(height: 8),
-            Text(
-              '点击“刷新模型”从 CodeBuddy CLI 拉取可用模型列表。',
-              style: SettingsText.description.copyWith(fontSize: 11.5),
-            ),
-          ],
+                ],
+              ),
+            );
+          },
+        ),
+        actions: [
+          IdeButton(
+            label: '完成',
+            secondary: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+          ),
         ],
       ),
     );
@@ -1090,6 +1361,28 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
             label: _store.globalProxy != null ? '修改代理' : '设置代理',
             secondary: true,
             onPressed: () => unawaited(_editProxy(null)),
+          ),
+        ),
+        Divider(height: 1, color: SettingsColors.divider),
+        SettingsRow(
+          label: 'IPv6 多出口自动分配',
+          description: _store.ipv6Prefix != null
+              ? '已自动检测前缀 ${_store.ipv6Prefix}（无需手动填写，账号不足时自动临时扩容同前缀 IPv6）'
+              : '自动探测本机公网 IPv6 /64 前缀并为各账号分配独立出口，无需手动填写网段',
+          trailing: Wrap(
+            spacing: 6,
+            children: [
+              IdeButton(
+                label: '自动检测并分配',
+                secondary: true,
+                onPressed: () => unawaited(_autoAssignIpv6()),
+              ),
+              IdeButton(
+                label: '清理临时 IPv6',
+                secondary: true,
+                onPressed: () => unawaited(_cleanupIpv6()),
+              ),
+            ],
           ),
         ),
         Divider(height: 1, color: SettingsColors.divider),
@@ -1318,7 +1611,9 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
     final accent = themeColors['focusBorder'];
     final selected = _selectedIds.contains(account.id);
     final refreshing = _refreshingIds.contains(account.id);
-    final hasOwnProxy = account.proxy?.trim().isNotEmpty ?? false;
+    final hasOwnProxy =
+        (account.proxy?.trim().isNotEmpty ?? false) ||
+        (account.ipv6?.trim().isNotEmpty ?? false);
     final hasProxy =
         hasOwnProxy || (_store.globalProxy?.trim().isNotEmpty ?? false);
     final isAi = account.variant == CodeBuddyVariant.ai;
@@ -1348,8 +1643,10 @@ class _CodeBuddySettingsPageState extends State<CodeBuddySettingsPage> {
       switchTimeText: '切换时间: ${_formatDateTime(account.lastSwitchedAt)}',
       hasProxy: hasProxy,
       hasOwnProxy: hasOwnProxy,
-      proxyTooltip: hasOwnProxy
+      proxyTooltip: (account.proxy?.trim().isNotEmpty ?? false)
           ? '账号专属代理：${account.proxy}'
+          : (account.ipv6?.trim().isNotEmpty ?? false)
+          ? '账号绑定 IPv6 出口：${account.ipv6}'
           : (_store.globalProxy?.isNotEmpty == true
                 ? '继承全局独立代理：${_store.globalProxy}'
                 : '点击设置该账号独立代理'),

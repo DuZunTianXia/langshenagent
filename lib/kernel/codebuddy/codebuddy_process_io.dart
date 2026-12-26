@@ -41,6 +41,7 @@ Future<Map<String, String>> codeBuddyProcessEnvironment({
   final shellEnv = base ?? await ClaudeEnvironment.of();
   final store = CodeBuddyAccountsStore.instance;
   var target = account ?? store.activeAccount;
+  await store.prepareProxyFor(target);
   // Proactively refresh an expired (or about-to-expire) OAuth access token
   // before spawning `codebuddy --acp` so idle sessions don't fail with 401.
   if (target != null &&

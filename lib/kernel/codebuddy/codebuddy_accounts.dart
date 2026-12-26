@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -6,6 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'codebuddy_accounts_storage_stub.dart'
     if (dart.library.io) 'codebuddy_accounts_storage_io.dart'
     as storage;
+import 'codebuddy_ipv6_proxy_stub.dart'
+    if (dart.library.io) 'codebuddy_ipv6_proxy_io.dart'
+    as ipv6_proxy;
 
 /// Official Chinese display names for CodeBuddy / WorkBuddy credit packages
 /// (synced from `workbuddy-switch/src/lib/credit-package-names.ts`).
@@ -339,6 +343,7 @@ class CodeBuddyAccount {
     this.note,
     this.tags = const [],
     this.proxy,
+    this.ipv6,
     this.quota,
     this.lastCheckinDate,
     this.lastCheckinMessage,
@@ -362,6 +367,7 @@ class CodeBuddyAccount {
   final String? note;
   final List<String> tags;
   final String? proxy;
+  final String? ipv6;
   final CodeBuddyQuotaSnapshot? quota;
   final String? lastCheckinDate;
   final String? lastCheckinMessage;
@@ -419,6 +425,7 @@ class CodeBuddyAccount {
             if (tag is String && tag.trim().isNotEmpty) tag.trim(),
       ],
       proxy: _str(json['proxy']),
+      ipv6: _str(json['ipv6']),
       lastCheckinDate: _str(json['lastCheckinDate']),
       lastCheckinMessage: _str(json['lastCheckinMessage']),
       quota: json['quota'] is Map
@@ -448,6 +455,7 @@ class CodeBuddyAccount {
     if (note != null) 'note': note,
     if (tags.isNotEmpty) 'tags': tags,
     if (proxy != null) 'proxy': proxy,
+    if (ipv6 != null) 'ipv6': ipv6,
     if (lastCheckinDate != null) 'lastCheckinDate': lastCheckinDate,
     if (lastCheckinMessage != null) 'lastCheckinMessage': lastCheckinMessage,
     if (quota != null) 'quota': quota!.toJson(),
@@ -465,6 +473,8 @@ class CodeBuddyAccount {
     List<String>? tags,
     String? proxy,
     bool clearProxy = false,
+    String? ipv6,
+    bool clearIpv6 = false,
     CodeBuddyQuotaSnapshot? quota,
     String? lastCheckinDate,
     String? lastCheckinMessage,
@@ -487,6 +497,7 @@ class CodeBuddyAccount {
     note: clearNote ? null : (note ?? this.note),
     tags: tags ?? this.tags,
     proxy: clearProxy ? null : (proxy ?? this.proxy),
+    ipv6: clearIpv6 ? null : (ipv6 ?? this.ipv6),
     quota: quota ?? this.quota,
     lastCheckinDate: lastCheckinDate ?? this.lastCheckinDate,
     lastCheckinMessage: lastCheckinMessage ?? this.lastCheckinMessage,
@@ -535,6 +546,7 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   bool _enabled = true;
   String? _activeId;
   String? _globalProxy;
+  String? _ipv6Prefix;
   bool _autoCheckinEnabled = false;
   int _autoCheckinHour = 9;
   int _autoCheckinMinute = 0;
@@ -552,6 +564,7 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   ];
   String? get activeId => _activeId;
   String? get globalProxy => _globalProxy;
+  String? get ipv6Prefix => _ipv6Prefix;
   bool get autoCheckinEnabled => _autoCheckinEnabled;
   int get autoCheckinHour => _autoCheckinHour;
   int get autoCheckinMinute => _autoCheckinMinute;
@@ -583,6 +596,25 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
   String? effectiveProxyFor(CodeBuddyAccount? account) {
     final perAccount = account?.proxy?.trim();
     if (perAccount != null && perAccount.isNotEmpty) return perAccount;
+    final ipv6 = account?.ipv6?.trim();
+    if (ipv6 != null && ipv6.isNotEmpty) {
+      final local = ipv6_proxy.cachedIpv6ProxyUrl(ipv6);
+      if (local != null) return local;
+    }
+    final global = _globalProxy?.trim();
+    return (global != null && global.isNotEmpty) ? global : null;
+  }
+
+  /// Ensures any local IPv6 CONNECT relay needed for [account] is running and
+  /// returns the effective proxy URL for HTTP/ACP requests.
+  Future<String?> prepareProxyFor(CodeBuddyAccount? account) async {
+    final perAccount = account?.proxy?.trim();
+    if (perAccount != null && perAccount.isNotEmpty) return perAccount;
+    final ipv6 = account?.ipv6?.trim();
+    if (ipv6 != null && ipv6.isNotEmpty) {
+      final local = await ipv6_proxy.ensureIpv6ProxyUrl(ipv6);
+      if (local != null) return local;
+    }
     final global = _globalProxy?.trim();
     return (global != null && global.isNotEmpty) ? global : null;
   }
@@ -986,6 +1018,140 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setIpv6Prefix(String? prefix) {
+    final trimmed = prefix?.trim();
+    final next = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    if (_ipv6Prefix == next) return;
+    _ipv6Prefix = next;
+    _save();
+    notifyListeners();
+  }
+
+  void updateIpv6(String id, String? ipv6) {
+    final idx = _accounts.indexWhere((a) => a.id == id);
+    if (idx < 0) return;
+    final trimmed = ipv6?.trim();
+    _accounts[idx] = _accounts[idx].copyWith(
+      ipv6: trimmed,
+      clearIpv6: trimmed == null || trimmed.isEmpty,
+    );
+    _cleanupUnusedIpv6Proxies();
+    _save();
+    notifyListeners();
+  }
+
+  /// Assigns a random IPv6 address from [ipv6Prefix] to account [id],
+  /// avoiding addresses already assigned to other accounts when possible.
+  String? assignRandomIpv6(String id) {
+    final spec = _ipv6Prefix;
+    if (spec == null || spec.isEmpty) return null;
+    final idx = _accounts.indexWhere((a) => a.id == id);
+    if (idx < 0) return null;
+    final avoid = <String>{
+      for (final acc in _accounts)
+        if (acc.id != id && acc.ipv6 != null && acc.ipv6!.isNotEmpty)
+          acc.ipv6!,
+    };
+    final picked = ipv6_proxy.pickRandomIpv6FromSpec(
+      spec,
+      avoid: avoid,
+      random: _random,
+    );
+    if (picked == null) return null;
+    _accounts[idx] = _accounts[idx].copyWith(ipv6: picked);
+    _cleanupUnusedIpv6Proxies();
+    _save();
+    notifyListeners();
+    return picked;
+  }
+
+  /// Assigns a unique random IPv6 address from [ipv6Prefix] to every account.
+  int assignRandomIpv6ToAll() {
+    final spec = _ipv6Prefix;
+    if (spec == null || spec.isEmpty) return 0;
+    final used = <String>{};
+    var count = 0;
+    for (var i = 0; i < _accounts.length; i++) {
+      final picked = ipv6_proxy.pickRandomIpv6FromSpec(
+        spec,
+        avoid: used,
+        random: _random,
+      );
+      if (picked == null) continue;
+      used.add(picked);
+      _accounts[i] = _accounts[i].copyWith(ipv6: picked);
+      count++;
+    }
+    if (count > 0) {
+      _cleanupUnusedIpv6Proxies();
+      _save();
+      notifyListeners();
+    }
+    return count;
+  }
+
+  /// Automatically discovers the machine's global unicast IPv6 addresses
+  /// (and primary `/64` prefix) and assigns them across accounts without
+  /// manual subnet entry. When [autoExpand] is true and fewer IPv6 addresses
+  /// exist than accounts, temporarily adds the missing aliases to the OS
+  /// interface (mirroring SteamRegisterWails' `outlook_ipv6_pool.go`).
+  Future<({int assigned, int available, String? prefix64, String? error})>
+  autoAssignLocalIpv6({bool autoExpand = true}) async {
+    var status = await ipv6_proxy.discoverLocalIpv6Status();
+    if (!status.hasIpv6) {
+      return (
+        assigned: 0,
+        available: 0,
+        prefix64: null,
+        error: '当前设备未检测到可用的公网 IPv6 地址',
+      );
+    }
+    _ipv6Prefix = status.prefix64;
+    final needed = _accounts.length;
+    String? expandError;
+    if (autoExpand && status.canExpand && status.addresses.length < needed) {
+      final deficit = needed - status.addresses.length;
+      final res = await ipv6_proxy.expandLocalIpv6(deficit);
+      status = res.status;
+      expandError = res.error;
+    }
+    if (status.addresses.isEmpty) {
+      return (
+        assigned: 0,
+        available: 0,
+        prefix64: status.prefix64,
+        error: expandError ?? '未获取到可用公网 IPv6 地址',
+      );
+    }
+    final shuffled = List<String>.from(status.addresses)..shuffle(_random);
+    for (var i = 0; i < _accounts.length; i++) {
+      _accounts[i] = _accounts[i].copyWith(ipv6: shuffled[i % shuffled.length]);
+    }
+    _cleanupUnusedIpv6Proxies();
+    _save();
+    notifyListeners();
+    return (
+      assigned: _accounts.length,
+      available: status.addresses.length,
+      prefix64: status.prefix64,
+      error: expandError,
+    );
+  }
+
+  /// Removes temporary IPv6 aliases previously added by [autoAssignLocalIpv6].
+  Future<({int removed, String? error})> cleanupLocalIpv6Aliases() async {
+    final res = await ipv6_proxy.cleanupExpandedIpv6();
+    return (removed: res.removed, error: res.error);
+  }
+
+  void _cleanupUnusedIpv6Proxies() {
+    final keep = <String>{
+      for (final acc in _accounts)
+        if (acc.ipv6 != null && acc.ipv6!.isNotEmpty) acc.ipv6!,
+    };
+    unawaited(ipv6_proxy.closeUnusedIpv6Proxies(keep));
+  }
+
   void updateQuota(String id, CodeBuddyQuotaSnapshot quota) {
     final idx = _accounts.indexWhere((a) => a.id == id);
     if (idx < 0) return;
@@ -1017,6 +1183,7 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
         note: account.note ?? existing.note,
         tags: account.tags.isNotEmpty ? account.tags : existing.tags,
         proxy: account.proxy ?? existing.proxy,
+        ipv6: account.ipv6 ?? existing.ipv6,
         quota: account.quota ?? existing.quota,
         lastCheckinDate: account.lastCheckinDate ?? existing.lastCheckinDate,
         lastCheckinMessage:
@@ -1148,6 +1315,7 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
       _enabled = decoded['enabled'] is bool ? decoded['enabled'] as bool : true;
       _activeId = decoded['activeId'] as String?;
       _globalProxy = decoded['globalProxy'] as String?;
+      _ipv6Prefix = decoded['ipv6Prefix'] as String?;
       _autoCheckinEnabled = decoded['autoCheckinEnabled'] is bool
           ? decoded['autoCheckinEnabled'] as bool
           : false;
@@ -1199,6 +1367,7 @@ class CodeBuddyAccountsStore extends ChangeNotifier {
       'enabled': _enabled,
       'activeId': _activeId,
       if (_globalProxy != null) 'globalProxy': _globalProxy,
+      if (_ipv6Prefix != null) 'ipv6Prefix': _ipv6Prefix,
       if (_autoCheckinEnabled) 'autoCheckinEnabled': true,
       'autoCheckinHour': _autoCheckinHour,
       'autoCheckinMinute': _autoCheckinMinute,

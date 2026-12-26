@@ -915,6 +915,25 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
     );
   }
 
+  ({String label, bool isFree})? _modelMultiplierInfo(
+    Map<String, Object?> model,
+  ) {
+    final desc = '${model['description'] ?? ''}'.trim();
+    if (desc.isEmpty) return null;
+    final match = RegExp(
+      r'x\s*(\d+(?:\.\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(desc);
+    if (match == null) return null;
+    final numVal = double.tryParse(match.group(1)!);
+    if (numVal == null) return null;
+    if (numVal == 0) return (label: '0x 免费', isFree: true);
+    final formatted = numVal == numVal.truncateToDouble()
+        ? numVal.toInt().toString()
+        : numVal.toString();
+    return (label: '${formatted}x', isFree: false);
+  }
+
   void _showModelsConfigSheet() {
     var refreshing = false;
     var installing = false;
@@ -1012,26 +1031,72 @@ class _CodeBuddyPageState extends State<CodeBuddyPage> {
                         : ListView(
                             children: [
                               for (final m in _models)
-                                SwitchListTile(
-                                  title: Text('${m['label'] ?? m['id']}'),
-                                  subtitle: Text('${m['id']}'),
-                                  value: m['enabled'] == true,
-                                  onChanged: (v) async {
-                                    final res = await widget.link.codebuddy({
-                                      'action': 'toggleModel',
-                                      'modelId': m['id'],
-                                      'enabled': v,
-                                    });
-                                    if (res['state'] case final Map state) {
-                                      setState(
-                                        () => _applyState(
-                                          state.cast<String, Object?>(),
+                                () {
+                                  final mult = _modelMultiplierInfo(m);
+                                  final scheme = Theme.of(sheetCtx).colorScheme;
+                                  return SwitchListTile(
+                                    title: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            '${m['label'] ?? m['id']}',
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
                                         ),
-                                      );
-                                    }
-                                    if (sheetCtx.mounted) setSheetState(() {});
-                                  },
-                                ),
+                                        if (mult != null) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: (mult.isFree
+                                                      ? Colors.green
+                                                      : scheme.primary)
+                                                  .withValues(alpha: 0.14),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              border: Border.all(
+                                                color: (mult.isFree
+                                                        ? Colors.green
+                                                        : scheme.primary)
+                                                    .withValues(alpha: 0.45),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              mult.label,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: mult.isFree
+                                                    ? Colors.green
+                                                    : scheme.primary,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    subtitle: Text('${m['id']}'),
+                                    value: m['enabled'] == true,
+                                    onChanged: (v) async {
+                                      final res = await widget.link.codebuddy({
+                                        'action': 'toggleModel',
+                                        'modelId': m['id'],
+                                        'enabled': v,
+                                      });
+                                      if (res['state'] case final Map state) {
+                                        setState(
+                                          () => _applyState(
+                                            state.cast<String, Object?>(),
+                                          ),
+                                        );
+                                      }
+                                      if (sheetCtx.mounted) setSheetState(() {});
+                                    },
+                                  );
+                                }(),
                             ],
                           ),
                   ),

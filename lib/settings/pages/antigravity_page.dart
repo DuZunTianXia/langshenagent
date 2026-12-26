@@ -53,6 +53,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   Timer? _installElapsedTimer;
   bool? _signedIn;
   bool _busy = false;
+  final ValueNotifier<bool> _refreshingModels = ValueNotifier<bool>(false);
   String? _error;
 
   Completer<void>? _cancelSignIn;
@@ -110,6 +111,7 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   @override
   void dispose() {
     _installElapsedTimer?.cancel();
+    _refreshingModels.dispose();
     widget.providers.removeListener(_onProvidersChanged);
     unawaited(_accountsChangedSub?.cancel());
     if (_cancelSignIn case final cancel? when !cancel.isCompleted) {
@@ -247,6 +249,12 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
   }
 
   Future<void> _list() async {
+    if (_busy || _refreshingModels.value) return;
+    _refreshingModels.value = true;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       final models = await _runtime.models();
       if (!mounted) return;
@@ -263,12 +271,24 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
             images: true,
           ),
       ]);
+      _notify('已从 Antigravity CLI 刷新 ${models.length} 个模型');
     } on AgyUnavailable catch (error) {
       if (!mounted) return;
       setState(() {
         _signedIn = error.signIn ? false : _signedIn;
-        _error = error.signIn ? null : '$error';
+        _error = error.signIn ? '请先登录 Antigravity 账号后再刷新模型' : '$error';
       });
+      _notify(
+        error.signIn ? '请先登录 Antigravity 账号后再刷新模型' : '$error',
+        isError: true,
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _error = '刷新模型失败：$error');
+      _notify('刷新模型失败：$error', isError: true);
+    } finally {
+      _refreshingModels.value = false;
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -2521,6 +2541,12 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                       : SettingsColors.textTertiary,
                 ),
               ),
+              IdeButton(
+                label: '模型配置',
+                icon: Codicons.symbolMisc,
+                secondary: true,
+                onPressed: () => unawaited(_showModelsDialog()),
+              ),
               if (version != null)
                 IdeButton(
                   label: '刷新模型',
@@ -2546,36 +2572,6 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                     ? null
                     : () => unawaited(_install()),
               ),
-              if (provider != null && models.isNotEmpty) ...[
-                IdeButton(
-                  label: '全选',
-                  secondary: true,
-                  onPressed: () => unawaited(
-                    widget.providers.save(
-                      provider.copyWith(
-                        models: [
-                          for (final m in provider.models)
-                            m.copyWith(enabled: true),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                IdeButton(
-                  label: '全不选',
-                  secondary: true,
-                  onPressed: () => unawaited(
-                    widget.providers.save(
-                      provider.copyWith(
-                        models: [
-                          for (final m in provider.models)
-                            m.copyWith(enabled: false),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
               IdeButton(
                 label: '添加模型',
                 icon: Codicons.add,
@@ -2599,35 +2595,253 @@ class _AntigravitySettingsPageState extends State<AntigravitySettingsPage> {
                   ? null
                   : DateTime.now().difference(_installStartedAt!),
             ),
-          if (provider != null && models.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final model in models)
-                  AccountModelChip(
-                    model: model,
-                    onToggle: (value) => unawaited(
-                      widget.providers.save(
-                        provider.withModel(model.copyWith(enabled: value)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showModelsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => ModelDialogFrame(
+        title: 'Antigravity 模型配置',
+        actions: [
+          IdeButton(
+            label: '完成',
+            secondary: true,
+            onPressed: () => Navigator.of(ctx).pop(),
+          ),
+        ],
+        child: ListenableBuilder(
+          listenable: Listenable.merge([widget.providers, _refreshingModels]),
+          builder: (_, _) {
+            final provider = _provider;
+            final models = provider?.sortedModels ?? const <ProviderModel>[];
+            final enabledCount = provider?.enabledModels.length ?? 0;
+            final refreshing = _refreshingModels.value;
+            final version = _version;
+            final accent = themeColors['focusBorder'];
+            return ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 500),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '已启用 $enabledCount / ${models.length}',
+                        style: SettingsText.description.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (version != null)
+                        IdeButton(
+                          label: refreshing ? '刷新中…' : '刷新模型',
+                          icon: Codicons.refresh,
+                          secondary: true,
+                          spinning: refreshing,
+                          onPressed: refreshing || _installing != null
+                              ? null
+                              : () => unawaited(_list()),
+                        ),
+                      if (provider != null && models.isNotEmpty) ...[
+                        IdeButton(
+                          label: '全选',
+                          secondary: true,
+                          onPressed: () => unawaited(
+                            widget.providers.save(
+                              provider.copyWith(
+                                models: [
+                                  for (final m in provider.models)
+                                    m.copyWith(enabled: true),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        IdeButton(
+                          label: '全不选',
+                          secondary: true,
+                          onPressed: () => unawaited(
+                            widget.providers.save(
+                              provider.copyWith(
+                                models: [
+                                  for (final m in provider.models)
+                                    m.copyWith(enabled: false),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      IdeButton(
+                        label: '添加模型',
+                        icon: Codicons.add,
+                        secondary: true,
+                        onPressed: () async {
+                          final p = await _ensureProvider();
+                          if (mounted) await _editModel(p, null);
+                        },
+                      ),
+                    ],
+                  ),
+                  if (_toastMessage != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _toastMessage!,
+                      style: SettingsText.description.copyWith(
+                        fontSize: 11.5,
+                        color: _toastError
+                            ? AppColors.removed
+                            : AppColors.added,
                       ),
                     ),
-                    onEdit: () => unawaited(_editModel(provider, model)),
-                    onDelete: model.custom
-                        ? () => unawaited(_deleteCustomModel(provider, model))
-                        : null,
-                  ),
-              ],
-            ),
-          ] else if (version != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              '尚未拉取到可用模型，请先登录账号后点击「刷新模型」。',
-              style: SettingsText.description,
-            ),
-          ],
-        ],
+                  ],
+                  const SizedBox(height: 12),
+                  if (provider == null || models.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: Text(
+                          '尚未拉取到可用模型，请先登录账号后点击「刷新模型」。',
+                          style: SettingsText.description,
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: models.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (_, index) {
+                          final model = models[index];
+                          final enabled = model.enabled;
+                          final metaParts = <String>[
+                            if (model.displayName != model.id) model.id,
+                            if (model.contextWindow case final tokens?)
+                              formatTokens(tokens)
+                            else if (model.contexts case final list?
+                                when list.isNotEmpty)
+                              formatTokens(model.initialContext),
+                            if (model.efforts case final efforts?)
+                              efforts.isEmpty ? '无思考' : '思考${efforts.length}档',
+                            if (!model.images) '纯文本',
+                          ];
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: enabled
+                                  ? accent.withValues(alpha: 0.10)
+                                  : AppColors.code,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: enabled
+                                    ? accent.withValues(alpha: 0.40)
+                                    : SettingsColors.stroke,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: Checkbox(
+                                    value: enabled,
+                                    onChanged: (v) => unawaited(
+                                      widget.providers.save(
+                                        provider.withModel(
+                                          model.copyWith(enabled: v ?? false),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () => unawaited(
+                                      widget.providers.save(
+                                        provider.withModel(
+                                          model.copyWith(enabled: !enabled),
+                                        ),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          model.displayName,
+                                          style: SettingsText.label.copyWith(
+                                            fontWeight: enabled
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                          ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        if (metaParts.isNotEmpty)
+                                          Text(
+                                            metaParts.join(' · '),
+                                            style: SettingsText.description
+                                                .copyWith(
+                                                  fontSize: 11,
+                                                  color: SettingsColors
+                                                      .textTertiary,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  icon: const Icon(Codicons.edit, size: 14),
+                                  tooltip: '编辑模型',
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () =>
+                                      unawaited(_editModel(provider, model)),
+                                ),
+                                if (model.custom)
+                                  IconButton(
+                                    icon: const Icon(Codicons.trash, size: 14),
+                                    tooltip: '删除自定义模型',
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () => unawaited(
+                                      _deleteCustomModel(provider, model),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }

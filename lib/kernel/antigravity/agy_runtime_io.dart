@@ -188,6 +188,7 @@ class LocalAgyRuntime implements AgyRuntime {
       final client = _httpClientForProxy(normalized)
         ..connectionTimeout = const Duration(seconds: 8);
       try {
+        final geoFuture = _fetchExitGeo(normalized);
         final req = await client
             .headUrl(Uri.parse('https://oauth2.googleapis.com/token'))
             .timeout(const Duration(seconds: 8));
@@ -195,9 +196,17 @@ class LocalAgyRuntime implements AgyRuntime {
         await res.drain<void>();
         watch.stop();
         final ms = watch.elapsedMilliseconds;
+        final geo = await geoFuture;
+        final geoSuffix = switch (geo) {
+          (:final ip, :final location?) when location.isNotEmpty =>
+            '\n出口 IP：$ip（$location）',
+          (:final ip, location: _) => '\n出口 IP：$ip',
+          null => '',
+        };
         return (
           ok: true,
-          message: '代理连通 Google OAuth（HTTP ${res.statusCode} · ${ms}ms）',
+          message:
+              '代理连通 Google OAuth（HTTP ${res.statusCode} · ${ms}ms）$geoSuffix',
           latencyMs: ms,
         );
       } on TimeoutException {
@@ -384,6 +393,119 @@ class LocalAgyRuntime implements AgyRuntime {
     } finally {
       client.close(force: true);
     }
+  }
+
+  static const _countryNamesZh = <String, String>{
+    'HK': '香港',
+    'MO': '澳门',
+    'TW': '台湾',
+    'CN': '中国',
+    'US': '美国',
+    'JP': '日本',
+    'SG': '新加坡',
+    'KR': '韩国',
+    'GB': '英国',
+    'DE': '德国',
+    'FR': '法国',
+    'NL': '荷兰',
+    'CA': '加拿大',
+    'AU': '澳大利亚',
+    'RU': '俄罗斯',
+    'IN': '印度',
+    'BR': '巴西',
+    'MY': '马来西亚',
+    'TH': '泰国',
+    'VN': '越南',
+    'PH': '菲律宾',
+    'ID': '印度尼西亚',
+  };
+
+  /// Queries exit IP and human-readable Chinese location through [proxy].
+  /// Returns null when all lookups fail so connectivity tests never break.
+  Future<({String ip, String? location})?> _fetchExitGeo(String? proxy) async {
+    // 1. ip-api.com supports localized Chinese country/region/city names directly.
+    final client = _httpClientForProxy(proxy)
+      ..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client
+          .getUrl(
+            Uri.parse(
+              'http://ip-api.com/json/?lang=zh-CN&fields=status,query,country,countryCode,regionName,city',
+            ),
+          )
+          .timeout(const Duration(seconds: 5));
+      final res = await req.close().timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final raw = await res.transform(utf8.decoder).join();
+        final data = jsonDecode(raw);
+        if (data is Map && data['status'] == 'success') {
+          final ip = '${data['query'] ?? ''}'.trim();
+          if (ip.isNotEmpty) {
+            final country = '${data['country'] ?? ''}'.trim();
+            final region = '${data['regionName'] ?? ''}'.trim();
+            final city = '${data['city'] ?? ''}'.trim();
+            final locParts = <String>[
+              if (country.isNotEmpty) country,
+              if (city.isNotEmpty && city != country && city != region)
+                city
+              else if (region.isNotEmpty && region != country)
+                region,
+            ];
+            return (
+              ip: ip,
+              location: locParts.isEmpty ? null : locParts.join(' · '),
+            );
+          }
+        }
+      } else {
+        await res.drain<void>();
+      }
+    } on Object {
+      // Fall through to ipinfo.io.
+    } finally {
+      client.close(force: true);
+    }
+
+    // 2. Fallback: ipinfo.io (HTTPS).
+    final fallbackClient = _httpClientForProxy(proxy)
+      ..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await fallbackClient
+          .getUrl(Uri.parse('https://ipinfo.io/json'))
+          .timeout(const Duration(seconds: 5));
+      final res = await req.close().timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final raw = await res.transform(utf8.decoder).join();
+        final data = jsonDecode(raw);
+        if (data is Map) {
+          final ip = '${data['ip'] ?? ''}'.trim();
+          if (ip.isNotEmpty) {
+            final code = '${data['country'] ?? ''}'.trim().toUpperCase();
+            final country = _countryNamesZh[code] ?? code;
+            final city = '${data['city'] ?? ''}'.trim();
+            final locParts = <String>[
+              if (country.isNotEmpty) country,
+              if (city.isNotEmpty && city != country) city,
+            ];
+            return (
+              ip: ip,
+              location: locParts.isEmpty ? null : locParts.join(' · '),
+            );
+          }
+        }
+      } else {
+        await res.drain<void>();
+      }
+    } on Object {
+      // Fall through to IP-only fallback.
+    } finally {
+      fallbackClient.close(force: true);
+    }
+
+    // 3. Last resort: exit IP only.
+    final ipOnly = await _fetchExitIp(proxy);
+    if (ipOnly != null) return (ip: ipOnly, location: null);
+    return null;
   }
 
   @override

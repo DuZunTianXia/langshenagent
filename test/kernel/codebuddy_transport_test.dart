@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -2675,6 +2676,121 @@ void main() {
 
       await sub.cancel();
       transport.close();
+    },
+  );
+
+  test(
+    'readCodeBuddyTurnUsageFromJsonl aggregates billing tokens, deduplicates messageId, and advances offset incrementally',
+    () {
+      final dir = Directory.systemTemp.createTempSync('cb-usage-test-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/sess.jsonl');
+
+      final line1 = jsonEncode({
+        'id': 'e1',
+        'type': 'reasoning',
+        'providerData': {
+          'messageId': 'msg-1',
+          'rawUsage': {
+            'prompt_tokens': 25549,
+            'completion_tokens': 34,
+            'prompt_cache_hit_tokens': 512,
+            'prompt_cache_miss_tokens': 25037,
+            'prompt_cache_write_tokens': 0,
+            'completion_thinking_tokens': 26,
+            'credit': 0.91,
+          },
+          'usage': {
+            'inputTokens': 25549,
+            'outputTokens': 34,
+            'inputTokensDetails': [
+              {'cached_tokens': 512},
+            ],
+            'outputTokensDetails': [
+              {'reasoning_tokens': 26},
+            ],
+          },
+        },
+      });
+      // Duplicate messageId should not be double-counted.
+      final line1Dup = jsonEncode({
+        'id': 'e2',
+        'type': 'message',
+        'role': 'assistant',
+        'providerData': {
+          'messageId': 'msg-1',
+          'rawUsage': {
+            'prompt_tokens': 25549,
+            'completion_tokens': 34,
+            'prompt_cache_hit_tokens': 512,
+            'prompt_cache_miss_tokens': 25037,
+            'completion_thinking_tokens': 26,
+            'credit': 0.91,
+          },
+        },
+      });
+      // Second call without prompt_cache_miss_tokens: falls back to prompt - cr - cw.
+      final line2 = jsonEncode({
+        'id': 'e3',
+        'type': 'reasoning',
+        'providerData': {
+          'messageId': 'msg-2',
+          'rawUsage': {
+            'prompt_tokens': 10000,
+            'completion_tokens': 120,
+            'cache_read_input_tokens': 8000,
+            'cache_creation_input_tokens': 500,
+            'completion_tokens_details': {'reasoning_tokens': 40},
+            'credit': 0.14,
+          },
+        },
+      });
+
+      file.writeAsStringSync('$line1\n$line1Dup\n$line2\n{"partial":');
+      final seen = <String>{};
+      final first = readCodeBuddyTurnUsageFromJsonl(
+        file,
+        fromOffset: 0,
+        seenMessageIds: seen,
+      );
+      expect(first.usage, isNotNull);
+      expect(first.usage!.input, 25037 + 1500);
+      expect(first.usage!.output, 34 + 120);
+      expect(first.usage!.cacheRead, 512 + 8000);
+      expect(first.usage!.cacheWrite, 500);
+      expect(first.usage!.reasoning, 26 + 40);
+      expect(first.usage!.credits, 1.05);
+
+      // Re-reading from nextOffset before the partial line finishes yields null.
+      final mid = readCodeBuddyTurnUsageFromJsonl(
+        file,
+        fromOffset: first.nextOffset,
+        seenMessageIds: seen,
+      );
+      expect(mid.usage, isNull);
+      expect(mid.nextOffset, first.nextOffset);
+
+      // Turn 2 appends a new complete record.
+      final line3 = jsonEncode({
+        'id': 'e4',
+        'type': 'reasoning',
+        'providerData': {
+          'messageId': 'msg-3',
+          'usage': {'inputTokens': 3000, 'outputTokens': 50},
+        },
+      });
+      file.writeAsStringSync('true}\n$line3\n', mode: FileMode.append);
+      final second = readCodeBuddyTurnUsageFromJsonl(
+        file,
+        fromOffset: mid.nextOffset,
+        seenMessageIds: seen,
+      );
+      expect(second.usage, isNotNull);
+      expect(second.usage!.input, 3000);
+      expect(second.usage!.output, 50);
+      expect(second.usage!.cacheRead, 0);
+      expect(second.usage!.reasoning, 0);
+      expect(second.usage!.credits, isNull);
     },
   );
 }

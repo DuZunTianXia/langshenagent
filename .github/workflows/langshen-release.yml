@@ -90,6 +90,13 @@ jobs:
             echo "::error::$version is not x.y.z+build"
             exit 1
           fi
+          if [ "$kind" = desktop ]; then
+            dart_version=$(sed -n "s/^const appVersionString = '\\([^']*\\)';/\\1/p" lib/update/version.dart)
+            if [ "$dart_version" != "$version" ]; then
+              echo "::error::lib/update/version.dart has appVersionString='$dart_version', but pubspec.yaml has '$version': keep them in sync before releasing"
+              exit 1
+            fi
+          fi
           publish=false
           share=false
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then
@@ -464,18 +471,6 @@ jobs:
           gh release create "server-$remote_version" --generate-notes \
             --title "LangshenAgent remote server $remote_version" \
             "out/remote/$remote_version/"*
-      # The manifests' home: the branch GitHub Pages serves.
-      - name: Check out the pages branch
-        run: |
-          if git ls-remote --exit-code origin "$PAGES_BRANCH" >/dev/null 2>&1; then
-            git clone --depth 1 --branch "$PAGES_BRANCH" \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages-site
-          else
-            mkdir pages-site && git -C pages-site init -q -b "$PAGES_BRANCH"
-            git -C pages-site remote add origin \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          fi
-          mkdir -p pages-site/releases/remote
       - name: Put the Rust toolchain's bin ahead on PATH
         run: echo "$HOME/.rustup/toolchains/1.97.1-aarch64-apple-darwin/bin" >> "$GITHUB_PATH"
       - name: Sign the release into latest.json
@@ -501,34 +496,24 @@ jobs:
               --dmg-x64 "out/LangshenAgent-$MARKETING-x64.dmg" \
               --linux-x64 "out/LangshenAgent-$MARKETING-linux-amd64.deb" \
               --linux-arm64 "out/LangshenAgent-$MARKETING-linux-arm64.deb" \
-              --manifest pages-site/releases/latest.json \
+              --manifest out/latest.json \
               "${notes[@]}"
-      # The site itself too, after the manifest it bakes download links
-      # from is signed: every release keeps Pages current with it.
-      - name: Put the site on Pages
-        run: tool/pages_site.sh pages-site
-      - name: Commit the manifests to Pages
-        run: |
-          jq -n --arg version "$(cat dist/remote/VERSION)" --arg tag "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" \
-            '{version: $version, tag: $tag, commit: $commit}' > pages-site/releases/remote/latest.json
-          git -C pages-site config user.name "langshen-release"
-          git -C pages-site config user.email "langshen-release@users.noreply.github.com"
-          git -C pages-site add -A
-          git -C pages-site commit -qm "Publish $MARKETING ($GITHUB_SHA)" || echo "nothing changed"
-          git -C pages-site push -q origin "$PAGES_BRANCH"
+      - name: Upload latest.json to the GitHub release
+        run: gh release upload "v$MARKETING" out/latest.json --clobber
       - name: Check the downloads are served
         run: |
-          for try in $(seq 1 30); do
-            curl -fsS "https://agent.langshen.xyz/releases/latest.json" -o /dev/null && break
-            sleep 10
+          manifest_url="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+          for try in $(seq 1 12); do
+            curl -fsSL "$manifest_url" -o /dev/null && break
+            sleep 5
           done
-          jq -r '(.downloads[], .platforms[]?) | "\(.url) \(.size)"' pages-site/releases/latest.json | sort -u |
+          jq -r '(.downloads[], .platforms[]?) | "\(.url) \(.size)"' out/latest.json | sort -u |
           while read -r url expected; do
             served=$(curl -fsSIL "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
             echo "$url: $served bytes (expected $expected)"
             [ "$served" = "$expected" ] || { echo "::error::$url is not served as uploaded"; exit 1; }
           done
-          jq . pages-site/releases/latest.json
+          jq . out/latest.json
 
   # The phone app's APK on the tag's release and its Pages manifest
   # (releases/mobile/latest.json, mobile/lib/update.dart).
@@ -556,17 +541,8 @@ jobs:
           gh release delete "mobile-v$MARKETING" --yes 2>/dev/null || true
           gh release create "mobile-v$MARKETING" --title "LangshenAgent $MARKETING" "${notes[@]}" \
             "dist/langshenagent-$MARKETING.apk"
-      - name: Check out the pages branch and write the manifest
+      - name: Upload latest.json to the mobile release
         run: |
-          if git ls-remote --exit-code origin "$PAGES_BRANCH" >/dev/null 2>&1; then
-            git clone --depth 1 --branch "$PAGES_BRANCH" \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pages-site
-          else
-            mkdir pages-site && git -C pages-site init -q -b "$PAGES_BRANCH"
-            git -C pages-site remote add origin \
-              "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          fi
-          mkdir -p pages-site/releases/mobile
           apk="langshenagent-$MARKETING.apk"
           size=$(stat -f %z "dist/$apk")
           notes="LangshenAgent $MARKETING"
@@ -578,19 +554,16 @@ jobs:
           jq -n --arg version "$MARKETING" --argjson build "${VERSION##*+}" \
             --arg apk "/mobile-v$MARKETING/$apk" --argjson size "$size" --arg notes "$notes" \
             '{version: $version, build: $build, apk: $apk, size: $size, notes: $notes}' \
-            > pages-site/releases/mobile/latest.json
-          git -C pages-site config user.name "langshen-release"
-          git -C pages-site config user.email "langshen-release@users.noreply.github.com"
-          git -C pages-site add -A
-          git -C pages-site commit -qm "Publish mobile $MARKETING ($GITHUB_SHA)" || echo "nothing changed"
-          git -C pages-site push -q origin "$PAGES_BRANCH"
+            > dist/latest.json
+          gh release upload "mobile-v$MARKETING" dist/latest.json --clobber
       - name: Check it is served
         run: |
-          for try in $(seq 1 30); do
-            curl -fsS "https://agent.langshen.xyz/releases/mobile/latest.json" -o /dev/null && break
-            sleep 10
-          done
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile-v$MARKETING/langshenagent-$MARKETING.apk"
+          manifest_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/mobile-v$MARKETING/latest.json"
+          for try in $(seq 1 12); do
+            curl -fsSL "$manifest_url" -o /dev/null && break
+            sleep 5
+          done
           expected=$(stat -f %z "dist/langshenagent-$MARKETING.apk")
           served=$(curl -fsSIL "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }')
           echo "$url: $served bytes (expected $expected)"

@@ -105,6 +105,14 @@ void main() {
     tester,
   ) async {
     final store = CodeBuddyAccountsStore(persist: false);
+    store.setModels(const [
+      CodeBuddyModelEntry(
+        id: 'glm-5.3-flash',
+        name: 'GLM-5.3-Flash',
+        description: 'x0.11 credits',
+        enabled: true,
+      ),
+    ]);
     final saved = <String, Object?>{};
     final providers = ModelProviders(
       read: (key) => saved[key],
@@ -137,9 +145,17 @@ void main() {
 
     expect(find.text('CodeBuddy 账号管理'), findsOneWidget);
     expect(find.text('启用 CodeBuddy (ACP)'), findsOneWidget);
-    expect(find.text('GLM-5.3-Flash'), findsOneWidget);
-    expect(find.text('1M·思考2档'), findsOneWidget);
     expect(find.text('添加模型'), findsOneWidget);
+    expect(find.text('模型配置'), findsOneWidget);
+
+    await tester.tap(find.text('模型配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('CodeBuddy 模型配置'), findsOneWidget);
+    expect(find.text('GLM-5.3-Flash'), findsOneWidget);
+    expect(find.textContaining('1M'), findsOneWidget);
+    expect(find.text('0.11x'), findsOneWidget);
+    await tester.tap(find.text('完成'));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('JSON 导入'));
     await tester.pumpAndSettle();

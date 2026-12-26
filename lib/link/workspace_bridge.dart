@@ -2538,6 +2538,7 @@ class WorkspaceBridge {
 
     Map<String, Object?> serializeState() {
       final p = cbProvider();
+      final descById = {for (final e in store.models) e.id: e.description};
       return {
         'enabled': p?.enabled ?? false,
         'models': [
@@ -2546,6 +2547,8 @@ class WorkspaceBridge {
               'id': m.id,
               'label': m.displayName,
               'enabled': m.enabled,
+              if (descById[m.id] case final d? when d.isNotEmpty)
+                'description': d,
             },
         ],
         'activeId': store.activeAccount?.id,
@@ -3505,6 +3508,7 @@ class _Follow {
       if (acks) wire['seq'] = ++_seq;
       _lastSent = DateTime.now();
       final emitFuture = peer.emit(LinkEvents.session, wire);
+      if (identical(_preparing, preparing.future)) _preparing = null;
       preparing.complete();
       await emitFuture;
     } finally {
@@ -3683,8 +3687,11 @@ class _Follow {
     if (window == null) {
       throw const LinkRemoteException('bad', 'Not opened with a window');
     }
-    while (_preparing != null) {
-      await _preparing;
+    while (true) {
+      final pending = _preparing;
+      if (pending == null) break;
+      await pending;
+      if (identical(_preparing, pending)) break;
     }
     if (_disposed) return {'items': const [], 'earlier': false};
     _syncFrom();
@@ -3693,8 +3700,11 @@ class _Follow {
     _syncFrom();
     final previewCount = math.min(math.max(count, 0), _from);
     await _warmImagesInRange(_from - previewCount, _from);
-    while (_preparing != null) {
-      await _preparing;
+    while (true) {
+      final pending = _preparing;
+      if (pending == null) break;
+      await pending;
+      if (identical(_preparing, pending)) break;
     }
     if (_disposed) return {'items': const [], 'earlier': false};
     // No await from here on: no update comes between taking the items and

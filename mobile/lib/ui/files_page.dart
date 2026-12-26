@@ -1,4 +1,6 @@
 import 'dart:convert';
+
+import 'items/image_preview.dart' show BoundedImageViewer;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
@@ -732,13 +734,8 @@ class _ImageViewState extends State<_ImageView> {
             )
           : data is! String
           ? const Center(child: Text('不是图片'))
-          : InteractiveViewer(
-              child: Center(
-                child: Image.memory(
-                  base64Decode(data),
-                  fit: BoxFit.contain,
-                ),
-              ),
+          : BoundedImageViewer(
+              provider: MemoryImage(base64Decode(data)),
             ),
     );
   }

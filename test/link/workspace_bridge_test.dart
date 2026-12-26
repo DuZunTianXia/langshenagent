@@ -1481,6 +1481,72 @@ void main() {
       contains('during-open-1 during-open-2 after-open'),
     );
   });
+
+  test('earlier does not deadlock when called during _flushAsync emit', () async {
+    final (fastPhone, fastDesktop) = await peers();
+    final fastBridge = WorkspaceBridge(
+      workspace: workspace,
+      peer: fastDesktop,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      throttle: Duration.zero,
+    )..start();
+    addTearDown(fastBridge.dispose);
+
+    // Seed several items so `earlier` has history to return with `window: 2`.
+    for (var i = 0; i < 4; i++) {
+      await fastBridge.handle(LinkMethods.send, {
+        'session': id,
+        'text': 'seed-$i',
+      });
+    }
+    await settle();
+
+    await fastBridge.handle(LinkMethods.open, {'session': id, 'window': 2});
+
+    final sub = fastPhone.events
+        .where((e) => e.name == LinkEvents.session)
+        .listen((_) {});
+    addTearDown(sub.cancel);
+
+    // Trigger a live flush (`_flushAsync`) and immediately request `earlier`.
+    // Previously, `_flushAsync` called `preparing.complete()` before
+    // `await emitFuture` while leaving `_preparing` non-null until `finally`,
+    // causing `while (_preparing != null) await _preparing;` in `earlier()` to
+    // spin forever in a microtask loop and freeze the UI thread.
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'message_start',
+        'message': {
+          'id': 'm-earlier-flush',
+          'usage': {'input_tokens': 1},
+        },
+      },
+    });
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      },
+    });
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': 'streaming'},
+      },
+    });
+
+    final result = await fastBridge
+        .handle(LinkMethods.earlier, {'session': id, 'count': 2})
+        .timeout(const Duration(seconds: 5));
+    expect(result, isA<Map<String, Object?>>());
+    expect((result! as Map<String, Object?>)['items'], isA<List<Object?>>());
+    await settle();
+  });
 }
 
 /// A phone's end and a desktop's, connected.

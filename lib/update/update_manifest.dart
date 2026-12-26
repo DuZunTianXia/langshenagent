@@ -4,10 +4,10 @@ import 'dart:convert';
 
 import 'version.dart';
 
-/// Where the app looks for its next version: the release manifest GitHub
-/// Pages serves (docs/auto-update.md has its format).
+/// Where the app looks for its next version: the signed release manifest
+/// attached to the latest GitHub Release (docs/auto-update.md has its format).
 const defaultManifestUrl =
-    'https://agent.langshen.xyz/releases/latest.json';
+    'https://github.com/DuZunTianXia/langshenagent/releases/latest/download/latest.json';
 
 /// The environment variable that points the app at another manifest, to
 /// try a release before it is published (a local server's, say).

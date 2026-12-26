@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -276,6 +277,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
   int? _turnBillingOutput;
   int? _turnBillingCacheRead;
   int? _turnBillingCacheWrite;
+  String? _acpUsageFilePath;
+  int _acpUsageOffset = 0;
+  final Set<String> _seenUsageMessageIds = {};
   Map<String, Object?> _usageByCategory = const {};
   final Map<
     String,
@@ -328,6 +332,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       _usedTokens = null;
     }
     _acpSessionId = null;
+    _acpUsageFilePath = null;
+    _acpUsageOffset = 0;
+    _seenUsageMessageIds.clear();
     _sentSystemPrompt = false;
     _lastCancelAt = null;
     _lastCancelSessionId = null;
@@ -370,6 +377,9 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       throw const AcpError(-32000, 'CodeBuddy session/new returned no sessionId');
     }
     _acpSessionId = sid;
+    _acpUsageFilePath = null;
+    _acpUsageOffset = 0;
+    _seenUsageMessageIds.clear();
     final bound = account ?? _accountsStore.activeAccount;
     _spawnedAccountId = bound?.id;
     _spawnedProxy = _accountsStore.effectiveProxyFor(bound);
@@ -1060,6 +1070,24 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
           _closeOpenBlock();
           _settleUnfinishedTools(interrupted: cancelled);
           _absorbTurnCreditsFromMap(res);
+          CodeBuddyTurnUsage? jsonlUsage;
+          try {
+            final usageFile = _findAcpUsageFile(sid, activeAccountForTurn);
+            if (usageFile != null) {
+              final parsed = readCodeBuddyTurnUsageFromJsonl(
+                usageFile,
+                fromOffset: _acpUsageOffset,
+                seenMessageIds: _seenUsageMessageIds,
+              );
+              _acpUsageOffset = parsed.nextOffset;
+              jsonlUsage = parsed.usage;
+              if (_turnCredits == null && jsonlUsage?.credits != null) {
+                _turnCredits = jsonlUsage!.credits;
+              }
+            }
+          } on Object {
+            // Best-effort JSONL billing usage read; never fail a turn.
+          }
           var quotaRefreshed = false;
           if (_turnCredits == null &&
               !cancelled &&
@@ -1095,22 +1123,27 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
               ? (res['usage'] as Map).cast<String, Object?>()
               : const <String, Object?>{};
           final inputTokens =
+              jsonlUsage?.input ??
               _turnBillingInput ??
               (rawUsage['inputTokens'] as num?)?.toInt() ??
               _usedTokens ??
               0;
           final outputTokens =
+              jsonlUsage?.output ??
               _turnBillingOutput ??
               (rawUsage['outputTokens'] as num?)?.toInt() ??
               0;
           final cacheRead =
+              jsonlUsage?.cacheRead ??
               _turnBillingCacheRead ??
               (rawUsage['cachedReadTokens'] as num?)?.toInt() ??
               0;
           final cacheWrite =
+              jsonlUsage?.cacheWrite ??
               _turnBillingCacheWrite ??
               (rawUsage['cachedWriteTokens'] as num?)?.toInt() ??
               0;
+          final reasoningTokens = jsonlUsage?.reasoning ?? 0;
 
           if (!cancelled && stopReason == 'error') {
             final rawErr = res['error'];
@@ -1202,6 +1235,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
                 'output_tokens': outputTokens,
                 'cache_read_input_tokens': cacheRead,
                 'cache_creation_input_tokens': cacheWrite,
+                if (reasoningTokens > 0) 'reasoning_tokens': reasoningTokens,
               },
               'credits': ?_turnCredits,
             });
@@ -1219,6 +1253,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
                 'output_tokens': outputTokens,
                 'cache_read_input_tokens': cacheRead,
                 'cache_creation_input_tokens': cacheWrite,
+                if (reasoningTokens > 0) 'reasoning_tokens': reasoningTokens,
               },
               'credits': ?_turnCredits,
               if (_currentModel != null || _contextSize != null)
@@ -1933,6 +1968,51 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     }
   }
 
+  File? _findAcpUsageFile(String sid, CodeBuddyAccount? account) {
+    if (_acpUsageFilePath case final cached?) {
+      final f = File(cached);
+      if (f.existsSync()) return f;
+    }
+    final configDirs = <String>[];
+    final envConfig =
+        _accountsStore.envForAccount(account)['CODEBUDDY_CONFIG_DIR'];
+    if (envConfig != null && envConfig.isNotEmpty) configDirs.add(envConfig);
+    final home =
+        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
+    if (home != null && home.isNotEmpty) {
+      configDirs.add('$home${Platform.pathSeparator}.codebuddy');
+    }
+    final targetName = '$sid.jsonl';
+    for (final configDir in configDirs) {
+      final projectsDir = Directory(
+        '$configDir${Platform.pathSeparator}projects',
+      );
+      if (!projectsDir.existsSync()) continue;
+      final direct = File(
+        '${projectsDir.path}${Platform.pathSeparator}$targetName',
+      );
+      if (direct.existsSync()) {
+        _acpUsageFilePath = direct.path;
+        return direct;
+      }
+      try {
+        for (final entity in projectsDir.listSync(followLinks: false)) {
+          if (entity is! Directory) continue;
+          final candidate = File(
+            '${entity.path}${Platform.pathSeparator}$targetName',
+          );
+          if (candidate.existsSync()) {
+            _acpUsageFilePath = candidate.path;
+            return candidate;
+          }
+        }
+      } on Object {
+        // Ignore permission/IO errors while probing project dirs.
+      }
+    }
+    return null;
+  }
+
   Map<String, Object?> _contextUsage() {
     final used = _usedTokens ?? 0;
     final size = _contextSize ?? 1000000;
@@ -2530,4 +2610,154 @@ List<String> buildCodeBuddyCliArgs(
     }
   }
   return args;
+}
+
+/// Per-turn billing token usage aggregated from CodeBuddy CLI's session JSONL.
+@visibleForTesting
+class CodeBuddyTurnUsage {
+  const CodeBuddyTurnUsage({
+    this.input = 0,
+    this.output = 0,
+    this.cacheRead = 0,
+    this.cacheWrite = 0,
+    this.reasoning = 0,
+    this.credits,
+  });
+
+  final int input;
+  final int output;
+  final int cacheRead;
+  final int cacheWrite;
+  final int reasoning;
+  final double? credits;
+}
+
+/// Reads newly appended assistant/reasoning usage records from a CodeBuddy
+/// session JSONL file starting at [fromOffset].
+///
+/// Deduplicates by `providerData.messageId` (falling back to entry `id`) so
+/// repeated entries from the same API call are counted only once. Returns
+/// `nextOffset` pointing just past the last complete newline so partial writes
+/// are retried on the next turn.
+@visibleForTesting
+({CodeBuddyTurnUsage? usage, int nextOffset}) readCodeBuddyTurnUsageFromJsonl(
+  File file, {
+  required int fromOffset,
+  required Set<String> seenMessageIds,
+}) {
+  if (!file.existsSync()) return (usage: null, nextOffset: fromOffset);
+  final length = file.lengthSync();
+  if (length <= fromOffset) return (usage: null, nextOffset: length);
+
+  final raf = file.openSync();
+  final List<int> bytes;
+  try {
+    raf.setPositionSync(fromOffset);
+    bytes = raf.readSync(length - fromOffset);
+  } finally {
+    raf.closeSync();
+  }
+
+  // Only consume up to the last newline so a partially flushed line is retried.
+  final lastNewline = bytes.lastIndexOf(0x0A);
+  if (lastNewline < 0) return (usage: null, nextOffset: fromOffset);
+  final slice = bytes.sublist(0, lastNewline + 1);
+  final nextOffset = fromOffset + slice.length;
+
+  var input = 0;
+  var output = 0;
+  var cacheRead = 0;
+  var cacheWrite = 0;
+  var reasoning = 0;
+  var creditSum = 0.0;
+  var hasCredits = false;
+  var counted = 0;
+
+  int intOf(Object? value) => value is num ? value.toInt() : 0;
+
+  for (final rawLine in utf8.decode(slice, allowMalformed: true).split('\n')) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } on FormatException {
+      continue;
+    }
+    if (decoded is! Map) continue;
+    final pd = decoded['providerData'];
+    if (pd is! Map) continue;
+    final rawUsage = pd['rawUsage'] is Map ? pd['rawUsage'] as Map : null;
+    final usage = pd['usage'] is Map ? pd['usage'] as Map : null;
+    if (rawUsage == null && usage == null) continue;
+
+    final mid = (pd['messageId'] as String?) ?? (decoded['id'] as String?);
+    if (mid != null && !seenMessageIds.add(mid)) continue;
+
+    final promptDetails = rawUsage?['prompt_tokens_details'];
+    final completionDetails = rawUsage?['completion_tokens_details'];
+    final inputDetails = usage?['inputTokensDetails'];
+    final outputDetails = usage?['outputTokensDetails'];
+
+    final cr = [
+      intOf(rawUsage?['prompt_cache_hit_tokens']),
+      intOf(rawUsage?['cache_read_input_tokens']),
+      if (promptDetails is Map) intOf(promptDetails['cached_tokens']),
+      if (inputDetails is List && inputDetails.isNotEmpty && inputDetails[0] is Map)
+        intOf((inputDetails[0] as Map)['cached_tokens']),
+    ].fold(0, math.max);
+
+    final cw = [
+      intOf(rawUsage?['prompt_cache_write_tokens']),
+      intOf(rawUsage?['cache_creation_input_tokens']),
+    ].fold(0, math.max);
+
+    final int inp;
+    if (rawUsage != null && rawUsage['prompt_cache_miss_tokens'] is num) {
+      inp = math.max(0, (rawUsage['prompt_cache_miss_tokens'] as num).toInt());
+    } else {
+      final prompt = rawUsage?['prompt_tokens'] is num
+          ? (rawUsage!['prompt_tokens'] as num).toInt()
+          : intOf(usage?['inputTokens']);
+      inp = math.max(0, prompt - cr - cw);
+    }
+
+    final out = rawUsage?['completion_tokens'] is num
+        ? (rawUsage!['completion_tokens'] as num).toInt()
+        : intOf(usage?['outputTokens']);
+
+    final rt = rawUsage?['completion_thinking_tokens'] is num
+        ? (rawUsage!['completion_thinking_tokens'] as num).toInt()
+        : completionDetails is Map && completionDetails['reasoning_tokens'] is num
+            ? (completionDetails['reasoning_tokens'] as num).toInt()
+            : outputDetails is List &&
+                    outputDetails.isNotEmpty &&
+                    outputDetails[0] is Map
+                ? intOf((outputDetails[0] as Map)['reasoning_tokens'])
+                : 0;
+
+    input += inp;
+    output += out;
+    cacheRead += cr;
+    cacheWrite += cw;
+    reasoning += rt;
+    if (rawUsage?['credit'] case final num c when c >= 0) {
+      creditSum += c.toDouble();
+      hasCredits = true;
+    }
+    counted++;
+  }
+
+  if (counted == 0) return (usage: null, nextOffset: nextOffset);
+  return (
+    usage: CodeBuddyTurnUsage(
+      input: input,
+      output: output,
+      cacheRead: cacheRead,
+      cacheWrite: cacheWrite,
+      reasoning: reasoning,
+      credits: hasCredits ? (creditSum * 100).round() / 100.0 : null,
+    ),
+    nextOffset: nextOffset,
+  );
 }
